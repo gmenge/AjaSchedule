@@ -18,5 +18,6 @@ MAP_DIAS_INDEX = {
 # Mapeamento padrão de Origens (1 a 64)
 ORIGENS_NOMES_DEFAULT = {i: f"Origem {i:02d}" for i in range(1, 65)}
 
+
 # Mapeamento padrão de Destinos (1 a 64)
 DESTINOS_NOMES_DEFAULT = {i: f"Destino {i:02d}" for i in range(1, 65)}
