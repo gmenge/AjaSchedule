@@ -15,8 +15,14 @@ MAP_DIAS_INDEX = {
     6: "Domingo",
 }
 
-# Mapeamento padrão de Origens (1 a 64)
-ORIGENS_NOMES_DEFAULT = {i: f"Origem {i:02d}" for i in range(1, 65)}
+# Mapeamento Padrão de Fábrica das Origens (Entradas 1 a 64)
+# Aponta dinamicamente para a chave 'default_input_label' do locales.py
+ORIGENS_NOMES_DEFAULT = {
+    i: f"default_input_label:{i}" for i in range(1, 65)
+}
 
-# Mapeamento padrão de Destinos (1 a 64)
-DESTINOS_NOMES_DEFAULT = {i: f"Destino {i:02d}" for i in range(1, 65)}
+# Mapeamento Padrão de Fábrica dos Destinos (Saídas 1 a 64)
+# Aponta dinamicamente para a chave 'default_output_label' do locales.py
+DESTINOS_NOMES_DEFAULT = {
+    i: f"default_output_label:{i}" for i in range(1, 65)
+}
