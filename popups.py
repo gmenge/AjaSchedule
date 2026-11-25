@@ -6,6 +6,7 @@
 import tkinter as tk
 from tkinter import ttk
 from datetime import datetime
+import tema
 
 class BasePopup(tk.Toplevel):
     def __init__(self, parent, titulo, largura=400, altura=500, callback_cancelar=None):
@@ -13,7 +14,7 @@ class BasePopup(tk.Toplevel):
         self.master = parent
         self.title(titulo)
         self.geometry(f"{largura}x{altura}")
-        self.configure(bg="#1E1E1E")
+        self.configure(bg=tema.CAMPO)
         self.resizable(False, False)
         
         self.callback_cancelar = callback_cancelar
@@ -80,28 +81,28 @@ class SeletorCanalPopup(BasePopup):
         tk.Label(
             self,
             text=texto_cabecalho,
-            font=("Arial", 11, "bold"),
-            fg="#00E5FF",
-            bg="#1E1E1E"
+            font=(tema.FONTE, 11, "bold"),
+            fg=tema.DESTAQUE,
+            bg=tema.CAMPO
         ).pack(pady=(12, 5))
 
         # Campo de Busca
-        frame_busca = tk.Frame(self, bg="#1E1E1E")
+        frame_busca = tk.Frame(self, bg=tema.CAMPO)
         frame_busca.pack(fill="x", padx=15, pady=5)
 
         tk.Label(
-            frame_busca, text=parent.tr("lbl_filter"), font=("Arial", 11, "bold"), fg="#A0A0A0", bg="#1E1E1E"
+            frame_busca, text=parent.tr("lbl_filter"), font=(tema.FONTE, 11, "bold"), fg=tema.TEXTO_SECUNDARIO, bg=tema.CAMPO
         ).pack(side="left", padx=(0, 5))
 
         self.entry_busca = tk.Entry(
             frame_busca,
-            font=("Arial", 12),
-            bg="#2B2B2B",
-            fg="#00E5FF",
-            insertbackground="#FFFFFF",
+            font=(tema.FONTE, 12),
+            bg=tema.PAINEL,
+            fg=tema.DESTAQUE,
+            insertbackground=tema.TEXTO,
             bd=0,
             highlightthickness=1,
-            highlightbackground="#444444"
+            highlightbackground=tema.BORDA
         )
         self.entry_busca.pack(side="left", fill="x", expand=True)
         self.entry_busca.bind("<KeyRelease>", self.filtrar_lista)
@@ -111,16 +112,16 @@ class SeletorCanalPopup(BasePopup):
         self.entry_busca.bind("<Up>", self._navegar_lista)
 
         # Listbox e Scrollbar
-        frame_lista = tk.Frame(self, bg="#1E1E1E")
+        frame_lista = tk.Frame(self, bg=tema.CAMPO)
         frame_lista.pack(fill="both", expand=True, padx=15, pady=5)
 
         self.listbox = tk.Listbox(
             frame_lista,
-            font=("Consolas", 12),
-            bg="#2B2B2B",
-            fg="#FFFFFF",
-            selectbackground="#00E5FF",
-            selectforeground="#000000",
+            font=(tema.FONTE_MONO, 12),
+            bg=tema.PAINEL,
+            fg=tema.TEXTO,
+            selectbackground=tema.DESTAQUE,
+            selectforeground=tema.TEXTO_SOBRE_DESTAQUE,
             bd=0,
             activestyle="none",
             highlightthickness=0
@@ -156,7 +157,7 @@ class SeletorCanalPopup(BasePopup):
         if self._auto_select_timer is not None:
             self.after_cancel(self._auto_select_timer)
             self._auto_select_timer = None
-        self.entry_busca.config(highlightbackground="#444444")
+        self.entry_busca.config(highlightbackground=tema.BORDA)
 
     def _on_listbox_single_click(self, event=None):
         if self.bloqueado_por_debounce:
@@ -225,7 +226,7 @@ class SeletorCanalPopup(BasePopup):
                 self.listbox.selection_set(match_index)
                 self.listbox.see(match_index)
                 
-                self.entry_busca.config(highlightbackground="#00FF66")
+                self.entry_busca.config(highlightbackground=tema.SUCESSO)
 
                 delay = 450 if len(termo_raw) >= 2 else 800
                 self._auto_select_timer = self.after(delay, self.confirmar_selecao)
@@ -283,37 +284,37 @@ class SeletorDiasPopup(BasePopup):
         tk.Label(
             self,
             text=parent.tr("header_freq_routine"),
-            font=("Arial", 13, "bold"),
-            fg="#00E5FF",
-            bg="#1E1E1E"
+            font=(tema.FONTE, 13, "bold"),
+            fg=tema.DESTAQUE,
+            bg=tema.CAMPO
         ).pack(pady=(12, 5))
 
         # Modos (Recorrente vs Evento Único)
-        frame_tipo = tk.Frame(self, bg="#1E1E1E")
+        frame_tipo = tk.Frame(self, bg=tema.CAMPO)
         frame_tipo.pack(fill="x", padx=20, pady=5)
 
         self.var_tipo = tk.StringVar(value=self.tipo_frequencia)
 
         rb_rec = tk.Radiobutton(
             frame_tipo, text=parent.tr("radio_recurring_days"), variable=self.var_tipo, value="recorrente",
-            bg="#1E1E1E", fg="#FFFFFF", selectcolor="#2B2B2B", activebackground="#1E1E1E",
-            activeforeground="#00E5FF", font=("Arial", 11, "bold"), command=self.alternar_modo
+            bg=tema.CAMPO, fg=tema.TEXTO, selectcolor=tema.PAINEL, activebackground=tema.CAMPO,
+            activeforeground=tema.DESTAQUE, font=(tema.FONTE, 11, "bold"), command=self.alternar_modo
         )
         rb_rec.pack(side="left", padx=10)
 
         rb_uni = tk.Radiobutton(
             frame_tipo, text=parent.tr("radio_single_date"), variable=self.var_tipo, value="unico",
-            bg="#1E1E1E", fg="#FFFFFF", selectcolor="#2B2B2B", activebackground="#1E1E1E",
-            activeforeground="#00E5FF", font=("Arial", 11, "bold"), command=self.alternar_modo
+            bg=tema.CAMPO, fg=tema.TEXTO, selectcolor=tema.PAINEL, activebackground=tema.CAMPO,
+            activeforeground=tema.DESTAQUE, font=(tema.FONTE, 11, "bold"), command=self.alternar_modo
         )
         rb_uni.pack(side="left", padx=10)
 
         # Container Central de Conteúdo
-        self.frame_conteudo = tk.Frame(self, bg="#1E1E1E")
+        self.frame_conteudo = tk.Frame(self, bg=tema.CAMPO)
         self.frame_conteudo.pack(fill="both", expand=True, padx=20, pady=5)
 
         # Container dos Dias
-        self.frame_dias = tk.Frame(self.frame_conteudo, bg="#1E1E1E")
+        self.frame_dias = tk.Frame(self.frame_conteudo, bg=tema.CAMPO)
         self.vars_dias = {}
 
         mapeamento_alias = {
@@ -342,23 +343,23 @@ class SeletorDiasPopup(BasePopup):
             self.vars_dias[cod_dia] = var
             
             cb = tk.Checkbutton(
-                self.frame_dias, text=nome_traduzido, variable=var, bg="#1E1E1E", fg="#FFFFFF",
-                selectcolor="#2B2B2B", activebackground="#1E1E1E", activeforeground="#00E5FF",
-                font=("Arial", 11)
+                self.frame_dias, text=nome_traduzido, variable=var, bg=tema.CAMPO, fg=tema.TEXTO,
+                selectcolor=tema.PAINEL, activebackground=tema.CAMPO, activeforeground=tema.DESTAQUE,
+                font=(tema.FONTE, 11)
             )
             cb.pack(anchor="w", padx=30, pady=1)
             cb.bind("<Return>", lambda e: self.confirmar())
 
         # Container da Data Única
-        self.frame_data = tk.Frame(self.frame_conteudo, bg="#1E1E1E")
+        self.frame_data = tk.Frame(self.frame_conteudo, bg=tema.CAMPO)
         tk.Label(
             self.frame_data, text=parent.tr("lbl_event_date"),
-            font=("Arial", 11, "bold"), fg="#A0A0A0", bg="#1E1E1E"
+            font=(tema.FONTE, 11, "bold"), fg=tema.TEXTO_SECUNDARIO, bg=tema.CAMPO
         ).pack(pady=(15, 2))
 
         self.entry_data = tk.Entry(
-            self.frame_data, font=("Arial", 11), bg="#2B2B2B", fg="#00E5FF",
-            insertbackground="#FFFFFF", bd=0, highlightthickness=1, highlightbackground="#444444", width=15,
+            self.frame_data, font=(tema.FONTE, 11), bg=tema.PAINEL, fg=tema.DESTAQUE,
+            insertbackground=tema.TEXTO, bd=0, highlightthickness=1, highlightbackground=tema.BORDA, width=15,
             justify="center"
         )
         self.entry_data.pack(pady=5)
@@ -366,13 +367,13 @@ class SeletorDiasPopup(BasePopup):
         self.entry_data.bind("<Return>", lambda e: self.confirmar())
 
         # Frame Inferior do Botão
-        frame_rodape = tk.Frame(self, bg="#1E1E1E")
+        frame_rodape = tk.Frame(self, bg=tema.CAMPO)
         frame_rodape.pack(fill="x", side="bottom", pady=15)
 
         self.btn_confirmar = tk.Button(
-            frame_rodape, text=parent.tr("btn_confirm_freq"), bg="#00E5FF", fg="#000000",
-            activebackground="#33EBFB", activeforeground="#000000",
-            font=("Arial", 11, "bold"), bd=0, padx=20, pady=8, command=self.confirmar
+            frame_rodape, text=parent.tr("btn_confirm_freq"), bg=tema.DESTAQUE, fg=tema.TEXTO_SOBRE_DESTAQUE,
+            activebackground=tema.DESTAQUE_HOVER, activeforeground=tema.TEXTO_SOBRE_DESTAQUE,
+            font=(tema.FONTE, 11, "bold"), bd=0, padx=20, pady=8, command=self.confirmar
         )
         self.btn_confirmar.pack()
 

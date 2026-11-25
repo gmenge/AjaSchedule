@@ -1,8 +1,9 @@
 import tkinter as tk
+import tema
 
 class HoverButton(tk.Button):
     """Botão flat personalizado com efeito hover automático"""
-    def __init__(self, master=None, bg_normal="#2B2B2B", bg_hover="#3A3A3A", fg_normal="#FFFFFF", fg_hover="#00E5FF", *args, **kwargs):
+    def __init__(self, master=None, bg_normal=tema.PAINEL, bg_hover=tema.HOVER, fg_normal=tema.TEXTO, fg_hover=tema.DESTAQUE, *args, **kwargs):
         super().__init__(master, *args, **kwargs)
         self.bg_normal = bg_normal or self.cget("bg")
         self.bg_hover = bg_hover or self.bg_normal

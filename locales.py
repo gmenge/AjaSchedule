@@ -1,6 +1,3 @@
-import json
-import os
-
 LOCALES = {
     "pt_BR": {
         # Seleção IP Matriz
@@ -185,6 +182,31 @@ LOCALES = {
         "lbl_new_label_name": "Novo Nome para o Rótulo:",
         "msg_label_updated_title": "Sucesso",
         "msg_label_updated_text": "Rótulo atualizado com sucesso!",
+
+        # Chaves adicionadas na revisão do agendador
+        "error": "Erro",
+        "warning": "Aviso",
+        "success": "Sucesso",
+        "titulo_erro": "Erro",
+        "label_destination": "Destino",
+        "label_source": "Origem",
+        "label_ip_in_use": "IP em uso",
+        "type_recurrent": "recorrente",
+        "log_scheduled_auto": "AGENDADO",
+        "log_forced_manual": "MANUAL",
+        "log_previous_state": "Estado anterior",
+        "log_new_state": "Novo estado",
+        "log_ip_save_error": "Falha ao salvar o IP: {err}",
+        "msg_ip_save_failed": "Não foi possível salvar o IP",
+        "msg_matrix_failure": "Falha na Matriz",
+        "status_done_today": "EXECUTADO HOJE",
+        "status_server_error": "ERRO NA MATRIZ",
+        "status_unknown": "desconhecido",
+        "log_switch_retried": "Comutação concluída após {n} tentativas.",
+        "err_switch_not_confirmed": "A Matriz respondeu, mas o Destino [{dest:02d}] continua na Origem {got} (esperado: {src}).",
+        "msg_invalid_date": "Data inválida: '{data}'. Use AAAA-MM-DD ou DD/MM/AAAA.",
+        "msg_no_days_selected": "Selecione pelo menos um dia da semana.",
+        "status_failed": "FALHOU",
     },
     "en_US": {
         # Matrix IP Selection
@@ -369,6 +391,31 @@ LOCALES = {
         "lbl_new_label_name": "New Name for Label:",
         "msg_label_updated_title": "Success",
         "msg_label_updated_text": "Label updated successfully!",
+
+        # Chaves adicionadas na revisão do agendador
+        "error": "Error",
+        "warning": "Warning",
+        "success": "Success",
+        "titulo_erro": "Error",
+        "label_destination": "Destination",
+        "label_source": "Source",
+        "label_ip_in_use": "IP in use",
+        "type_recurrent": "recurring",
+        "log_scheduled_auto": "SCHEDULED",
+        "log_forced_manual": "MANUAL",
+        "log_previous_state": "Previous state",
+        "log_new_state": "New state",
+        "log_ip_save_error": "Failed to save IP: {err}",
+        "msg_ip_save_failed": "Could not save the IP",
+        "msg_matrix_failure": "Matrix Failure",
+        "status_done_today": "EXECUTED TODAY",
+        "status_server_error": "MATRIX ERROR",
+        "status_unknown": "unknown",
+        "log_switch_retried": "Switch completed after {n} attempts.",
+        "err_switch_not_confirmed": "The Matrix responded, but Destination [{dest:02d}] is still on Source {got} (expected: {src}).",
+        "msg_invalid_date": "Invalid date: '{data}'. Use YYYY-MM-DD or DD/MM/YYYY.",
+        "msg_no_days_selected": "Select at least one day of the week.",
+        "status_failed": "FAILED",
     },
     "es_ES": {
         # Selección de IP de Matriz
@@ -550,6 +597,31 @@ LOCALES = {
         "lbl_new_label_name": "Nuevo Nombre para la Etiqueta:",
         "msg_label_updated_title": "Éxito",
         "msg_label_updated_text": "¡Etiqueta actualizada con éxito!",
+
+        # Chaves adicionadas na revisão do agendador
+        "error": "Error",
+        "warning": "Aviso",
+        "success": "Éxito",
+        "titulo_erro": "Error",
+        "label_destination": "Destino",
+        "label_source": "Origen",
+        "label_ip_in_use": "IP en uso",
+        "type_recurrent": "recurrente",
+        "log_scheduled_auto": "PROGRAMADO",
+        "log_forced_manual": "MANUAL",
+        "log_previous_state": "Estado anterior",
+        "log_new_state": "Nuevo estado",
+        "log_ip_save_error": "Error al guardar la IP: {err}",
+        "msg_ip_save_failed": "No se pudo guardar la IP",
+        "msg_matrix_failure": "Falla en la Matriz",
+        "status_done_today": "EJECUTADO HOY",
+        "status_server_error": "ERROR EN LA MATRIZ",
+        "status_unknown": "desconocido",
+        "log_switch_retried": "Conmutación completada después de {n} intentos.",
+        "err_switch_not_confirmed": "La Matriz respondió, pero el Destino [{dest:02d}] sigue en el Origen {got} (esperado: {src}).",
+        "msg_invalid_date": "Fecha inválida: '{data}'. Use AAAA-MM-DD o DD/MM/AAAA.",
+        "msg_no_days_selected": "Seleccione al menos un día de la semana.",
+        "status_failed": "FALLÓ",
     }
 }
 

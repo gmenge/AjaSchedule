@@ -6,6 +6,7 @@
 import json
 import logging
 import os
+import queue
 import re
 import sys
 import threading
@@ -13,13 +14,22 @@ import time
 import tkinter as tk
 import uuid
 from datetime import datetime
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import messagebox, ttk
 from locales import obter_nome_porta, _
 import requests
 from PIL import Image, ImageTk
 
+from kumo import (
+    CODIGOS_DIAS,
+    KumoClient,
+    agendamento_deve_executar,
+    normalizar_data,
+    normalizar_dias,
+)
+
 # Importa as estruturas de tradução e o gerenciador I18n
 from locales import I18n, LOCALES
+import tema
 
 # Configuração de diretório de logs
 PASTA_LOGS = "logs"
@@ -134,6 +144,29 @@ def sanitizar_tempo(valor):
         return f"{num:02d}"
     return "00"
 
+def preparar_logo(img, altura=72, cor_texto_escuro=tema.TEXTO_SECUNDARIO):
+    """
+    Ajusta a logo ao tema escuro: remove a margem transparente (o PNG é um
+    quadrado com a marca só no meio), clareia partes escuras (ex.: o texto
+    'VIDEO SYSTEMS', preto) e redimensiona para a altura do cabeçalho.
+    """
+    img = img.convert("RGBA")
+    caixa = img.getchannel("A").getbbox()
+    if caixa:
+        img = img.crop(caixa)
+
+    r_t, g_t, b_t = (int(cor_texto_escuro[i:i + 2], 16) for i in (1, 3, 5))
+    pixels = img.load()
+    for y in range(img.height):
+        for x in range(img.width):
+            r, g, b, a = pixels[x, y]
+            if a and (0.299 * r + 0.587 * g + 0.114 * b) < 90:
+                pixels[x, y] = (r_t, g_t, b_t, a)
+
+    largura = max(1, round(img.width * altura / img.height))
+    return img.resize((largura, altura), Image.LANCZOS)
+
+
 def aplicar_icone(janela, nome_icone="logo.ico"):
     """
     Aplica o ícone na janela informada tratando o diretório dinâmico do PyInstaller.
@@ -190,7 +223,7 @@ def obter_ou_perguntar_idioma(arquivo_config="config.json"):
     root_lang = tk.Tk()
     root_lang.title("AjaSchedule - Language / Idioma")
     root_lang.geometry("450x190")
-    root_lang.configure(bg="#1E1E1E")
+    root_lang.configure(bg=tema.CAMPO)
     root_lang.resizable(False, False)
     
     # Aplica o ícone e força o foco no topo
@@ -212,13 +245,13 @@ def obter_ou_perguntar_idioma(arquivo_config="config.json"):
     tk.Label(
         root_lang,
         text="SELECT SYSTEM LANGUAGE\nSELECIONE O IDIOMA DO SISTEMA",
-        font=("Arial", 11, "bold"),
-        fg="#00E5FF",
-        bg="#1E1E1E",
+        font=(tema.FONTE, 11, "bold"),
+        fg=tema.DESTAQUE,
+        bg=tema.CAMPO,
         pady=15,
     ).pack()
 
-    frame_botoes = tk.Frame(root_lang, bg="#1E1E1E")
+    frame_botoes = tk.Frame(root_lang, bg=tema.CAMPO)
     frame_botoes.pack(pady=10)
 
     def selecionar(lang):
@@ -232,20 +265,20 @@ def obter_ou_perguntar_idioma(arquivo_config="config.json"):
         root_lang.destroy()
 
     HoverButton(
-        frame_botoes, text="Português", font=("Arial", 9, "bold"),
-        bg_normal="#2B2B2B", bg_hover="#3E3E3E", fg_normal="#FFFFFF", fg_hover="#00E5FF",
+        frame_botoes, text="Português", font=(tema.FONTE, 9, "bold"),
+        bg_normal=tema.PAINEL, bg_hover=tema.HOVER, fg_normal=tema.TEXTO, fg_hover=tema.DESTAQUE,
         padx=10, pady=8, command=lambda: selecionar("pt_BR")
     ).pack(side="left", padx=5)
 
     HoverButton(
-        frame_botoes, text="English", font=("Arial", 9, "bold"),
-        bg_normal="#2B2B2B", bg_hover="#3E3E3E", fg_normal="#FFFFFF", fg_hover="#00E5FF",
+        frame_botoes, text="English", font=(tema.FONTE, 9, "bold"),
+        bg_normal=tema.PAINEL, bg_hover=tema.HOVER, fg_normal=tema.TEXTO, fg_hover=tema.DESTAQUE,
         padx=10, pady=8, command=lambda: selecionar("en_US")
     ).pack(side="left", padx=5)
 
     HoverButton(
-        frame_botoes, text="Español", font=("Arial", 9, "bold"),
-        bg_normal="#2B2B2B", bg_hover="#3E3E3E", fg_normal="#FFFFFF", fg_hover="#00E5FF",
+        frame_botoes, text="Español", font=(tema.FONTE, 9, "bold"),
+        bg_normal=tema.PAINEL, bg_hover=tema.HOVER, fg_normal=tema.TEXTO, fg_hover=tema.DESTAQUE,
         padx=10, pady=8, command=lambda: selecionar("es_ES")
     ).pack(side="left", padx=5)
 
@@ -266,13 +299,13 @@ def obter_ou_perguntar_ip_matriz(arquivo_config="config.json"):
         except Exception as e:
             logging.error(f"Erro ao ler arquivo de configuracao: {e}")
 
-    ip_padrao = getattr(sys.modules[__name__], "KUMO_IP_DEFAULT", "192.168.0.2")
+    ip_padrao = KUMO_IP_DEFAULT
     ip_escolhido = [ip_padrao]
 
     root_ip = tk.Tk()
     root_ip.title(I18n.t("ip_title"))
     root_ip.geometry("450x190")
-    root_ip.configure(bg="#1E1E1E")
+    root_ip.configure(bg=tema.CAMPO)
     root_ip.resizable(False, False)
 
     # Aplica o ícone e força o foco no topo
@@ -292,9 +325,9 @@ def obter_ou_perguntar_ip_matriz(arquivo_config="config.json"):
     lbl_instrucao = tk.Label(
         root_ip, 
         text=I18n.t("ip_instruction"), 
-        fg="#00E5FF", 
-        bg="#1E1E1E", 
-        font=("Arial", 11, "bold"),
+        fg=tema.DESTAQUE, 
+        bg=tema.CAMPO, 
+        font=(tema.FONTE, 11, "bold"),
         pady=15
     )
     lbl_instrucao.pack()
@@ -302,12 +335,12 @@ def obter_ou_perguntar_ip_matriz(arquivo_config="config.json"):
     entry_ip = tk.Entry(
         root_ip, 
         font=("Segoe UI", 11), 
-        bg="#2B2B2B",
-        fg="#00E5FF",
-        insertbackground="#FFFFFF",
+        bg=tema.PAINEL,
+        fg=tema.DESTAQUE,
+        insertbackground=tema.TEXTO,
         bd=0,
         highlightthickness=1,
-        highlightbackground="#444444",
+        highlightbackground=tema.BORDA,
         justify="center", 
         width=25
     )
@@ -336,11 +369,11 @@ def obter_ou_perguntar_ip_matriz(arquivo_config="config.json"):
         root_ip, 
         text=I18n.t("btn_save_continue"), 
         command=salvar_ip, 
-        bg_normal="#2B2B2B", 
-        bg_hover="#3E3E3E",
-        fg_normal="#FFFFFF", 
-        fg_hover="#00E5FF",
-        font=("Arial", 9, "bold"), 
+        bg_normal=tema.PAINEL, 
+        bg_hover=tema.HOVER,
+        fg_normal=tema.TEXTO, 
+        fg_hover=tema.DESTAQUE,
+        font=(tema.FONTE, 9, "bold"), 
         padx=12, 
         pady=6
     )
@@ -373,7 +406,7 @@ class AgendadorKumo64x64(tk.Tk):
         self.definir_icone_janela()
         self.geometry("1350x800")
         self.minsize(1024, 680)
-        self.configure(bg="#141414")
+        self.configure(bg=tema.FUNDO)
 
         # Define o IP recebido da inicialização (se não vier nenhum, usa o padrão)
         self.ip_matriz = ip_matriz if ip_matriz else KUMO_IP_DEFAULT
@@ -381,18 +414,7 @@ class AgendadorKumo64x64(tk.Tk):
         # Dispara a checagem de conexão com o IP configurado
         self.testar_conexao_inicial()
 
-        self.config_frequencia = {
-            "tipo": "recorrente",
-            "dias": [
-                "Segunda-feira",
-                "Terça-feira",
-                "Quarta-feira",
-                "Quinta-feira",
-                "Sexta-feira",
-                "Sábado",
-                "Domingo",
-            ],
-        }
+        self.config_frequencia = {"tipo": "recorrente", "dias": list(CODIGOS_DIAS)}
 
         self.origens_nomes = []
         self.destinos_nomes = []
@@ -416,37 +438,18 @@ class AgendadorKumo64x64(tk.Tk):
 
         self.style = ttk.Style()
         temas_disponiveis = self.style.theme_names()
-        for tema in ("clam", "alt", "default"):
-            if tema in temas_disponiveis:
+        for nome_tema_ttk in ("clam", "alt", "default"):
+            if nome_tema_ttk in temas_disponiveis:
                 try:
-                    self.style.theme_use(tema)
+                    self.style.theme_use(nome_tema_ttk)
                     break
                 except Exception:
                     pass
 
-        # Configuração do visual das tabelas
-        self.style.configure(
-            "Treeview",
-            background="#1E1E1E",
-            foreground="#FFFFFF",
-            fieldbackground="#1E1E1E",
-            borderwidth=0,
-            rowheight=32,
-        )
-        self.style.configure(
-            "Treeview.Heading",
-            background="#2B2B2B",
-            foreground="#00E5FF",
-            font=("Arial", 13, "bold"),
-            borderwidth=0,
-        )
-        self.style.map(
-            "Treeview",
-            background=[("selected", "#00E5FF")],
-            foreground=[("selected", "#000000")],
-        )
+        # Visual das tabelas e barras de rolagem (definido em tema.py)
+        tema.aplicar_estilo_ttk(self.style)
 
-        self.navbar = tk.Frame(self, bg="#1E1E1E", height=45)
+        self.navbar = tk.Frame(self, bg=tema.CAMPO, height=45)
         self.navbar.pack(fill="x", side="top")
 
         self.botoes_nav = {}
@@ -459,24 +462,24 @@ class AgendadorKumo64x64(tk.Tk):
             ("config", self.tr("tab_config")),
         ]
 
-        self.container_principal = tk.Frame(self, bg="#141414")
+        self.container_principal = tk.Frame(self, bg=tema.FUNDO)
         self.container_principal.pack(expand=True, fill="both")
 
         for key, titulo in abas_config:
-            frame_aba = tk.Frame(self.container_principal, bg="#141414")
+            frame_aba = tk.Frame(self.container_principal, bg=tema.FUNDO)
             self.abas_frames[key] = frame_aba
 
-            btn_frame = tk.Frame(self.navbar, bg="#1E1E1E")
+            btn_frame = tk.Frame(self.navbar, bg=tema.CAMPO)
             btn_frame.pack(side="left")
 
             btn = tk.Button(
                 btn_frame,
                 text=titulo,
-                font=("Arial", 13, "bold"),
-                bg="#1E1E1E",
-                fg="#A0A0A0",
-                activebackground="#1E1E1E",
-                activeforeground="#FFFFFF",
+                font=(tema.FONTE, 13, "bold"),
+                bg=tema.CAMPO,
+                fg=tema.TEXTO_SECUNDARIO,
+                activebackground=tema.CAMPO,
+                activeforeground=tema.TEXTO,
                 bd=0,
                 padx=20,
                 pady=10,
@@ -485,7 +488,7 @@ class AgendadorKumo64x64(tk.Tk):
             )
             btn.pack(side="top")
 
-            indicator = tk.Frame(btn_frame, bg="#1E1E1E", height=3)
+            indicator = tk.Frame(btn_frame, bg=tema.CAMPO, height=3)
             indicator.pack(fill="x", side="bottom")
 
             btn.bind(
@@ -518,7 +521,14 @@ class AgendadorKumo64x64(tk.Tk):
         self.aba_ativa = None
         self.trocar_aba("agendar")
 
-        threading.Thread(target=self.loop_agendador, daemon=True).start()
+        # O agendador roda na thread da interface (via after) para não disputar
+        # self.agendamentos com a UI; só o envio HTTP vai para uma thread separada.
+        self.after(500, self.loop_agendador)
+
+        # Threads de rede nunca tocam no Tkinter: enfileiram callbacks que a
+        # thread principal executa aqui.
+        self._fila_ui = queue.Queue()
+        self.after(100, self._processar_fila_ui)
         logging.info(self.tr("log_initialized"))
 
         aplicar_icone(self)
@@ -567,114 +577,18 @@ class AgendadorKumo64x64(tk.Tk):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def salvar_configuracao_ip(self):
-        """Valida e salva o IP da matriz KUMO no arquivo de configuração."""
-        novo_ip = self.entry_ip.get().strip()
-        if not novo_ip:
-            messagebox.showwarning(self.tr("warning"), self.tr("msg_empty_ip"))
-            return
-
-        self.ip_matriz = novo_ip
-        self.lbl_status_ip.config(text=f"{self.tr('label_ip_in_use')}: {self.ip_matriz}")
-
-        config_data = {}
-        if os.path.exists(self.arquivo_config):
-            try:
-                with open(self.arquivo_config, "r", encoding="utf-8") as f:
-                    config_data = json.load(f)
-            except Exception:
-                pass
-
-        config_data["ip_matriz"] = self.ip_matriz
-
-        try:
-            with open(self.arquivo_config, "w", encoding="utf-8") as f:
-                json.dump(config_data, f, indent=4)
-            
-            # Utiliza a tradução passando o IP
-            logging.info(self.tr("log_ip_saved", ip=self.ip_matriz))
-            messagebox.showinfo(self.tr("success"), self.tr("msg_ip_updated", ip=self.ip_matriz))
-        except Exception as e:
-            logging.error(self.tr("log_ip_save_error", err=e))
-            messagebox.showerror(self.tr("error"), f"{self.tr('msg_ip_save_failed')}: {e}")
-
-    def _criar_lista_gerenciador_64(self, parent_frame, lista_nomes, tipo):
-        """Cria a tabela e botões de edição rápida dos rótulos (64 portas)."""
-        container = tk.Frame(parent_frame, bg="#2B2B2B")
-        container.pack(fill="both", expand=True)
-
-        cols = ("num", "nome")
-        tree = ttk.Treeview(
-            container, columns=cols, show="headings", height=15
-        )
-        tree.heading("num", text="Porta")
-        tree.heading("nome", text=f"Nome da {tipo}")
-        tree.column("num", width=60, anchor="center")
-        tree.column("nome", width=200, anchor="w")
-
-        scrollbar = ttk.Scrollbar(
-            container, orient="vertical", command=tree.yview
-        )
-        tree.configure(yscrollcommand=scrollbar.set)
-
-        tree.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
-
-        def popular_tabela():
-            tree.delete(*tree.get_children())
-            for idx, nome in enumerate(lista_nomes):
-                tree.insert("", "end", values=(f"{idx + 1:02d}", nome))
-
-        popular_tabela()
-
-        def editar_item(event=None):
-            selected = tree.selection()
-            if not selected:
-                return
-            item = tree.item(selected[0])
-            porta_num = int(item["values"][0])
-            nome_atual = item["values"][1]
-
-            novo_nome = simpledialog.askstring(
-                f"Editar {tipo} {porta_num:02d}",
-                f"Novo nome para a porta {porta_num:02d}:",
-                initialvalue=nome_atual,
-                parent=self,
-            )
-
-            if novo_nome is not None and novo_nome.strip():
-                lista_nomes[porta_num - 1] = novo_nome.strip()
-                popular_tabela()
-                self.salvar_labels()
-                self.atualizar_listas_combobox()
-
-        tree.bind("<Double-1>", editar_item)
-
-        btn_editar = HoverButton(
-            parent_frame,
-            text=f"EDITAR NOME DA {tipo.upper()}",
-            bg_normal="#00E5FF",
-            bg_hover="#33EBFB",
-            fg_normal="#000000",
-            fg_hover="#000000",
-            font=("Arial", 9, "bold"),
-            pady=4,
-            command=editar_item,
-        )
-        btn_editar.pack(fill="x", pady=(10, 0))
-
     def criar_aba_configuracoes(self):
         """Cria e configura o painel de configurações na aba correspondente."""
-        frame_config = tk.Frame(self.tab_config, bg="#141414")
+        frame_config = tk.Frame(self.tab_config, bg=tema.FUNDO)
         frame_config.pack(expand=True, fill="both", padx=20, pady=20)
 
         # --- SEÇÃO 1: CONFIGURAÇÃO DE IP DA MATRIZ KUMO ---
         frame_ip = tk.LabelFrame(
             frame_config,
             text=f" {self.tr('settings_net_config_title')} ",
-            font=("Arial", 12, "bold"),
-            fg="#00E5FF",
-            bg="#2B2B2B",
+            font=(tema.FONTE, 12, "bold"),
+            fg=tema.DESTAQUE,
+            bg=tema.PAINEL,
             bd=0,
             padx=15,
             pady=15,
@@ -684,33 +598,33 @@ class AgendadorKumo64x64(tk.Tk):
         tk.Label(
             frame_ip,
             text=self.tr("settings_ip_label"),
-            font=("Arial", 11, "bold"),
-            fg="#FFFFFF",
-            bg="#2B2B2B",
+            font=(tema.FONTE, 11, "bold"),
+            fg=tema.TEXTO,
+            bg=tema.PAINEL,
         ).pack(side="left", padx=(0, 10))
 
         self.entry_ip = tk.Entry(
             frame_ip,
-            font=("Arial", 12),
-            bg="#1E1E1E",
-            fg="#00FF66",
+            font=(tema.FONTE, 12),
+            bg=tema.CAMPO,
+            fg=tema.SUCESSO,
             bd=0,
             highlightthickness=1,
-            highlightbackground="#444444",
-            insertbackground="#FFFFFF",
+            highlightbackground=tema.BORDA,
+            insertbackground=tema.TEXTO,
             width=20,
         )
         self.entry_ip.pack(side="left", padx=(0, 15))
-        self.entry_ip.insert(0, getattr(self, "ip_matriz", "192.168.1.101"))
+        self.entry_ip.insert(0, getattr(self, "ip_matriz", KUMO_IP_DEFAULT))
 
         btn_salvar_ip = HoverButton(
             frame_ip,
             text=self.tr("settings_btn_save_ip"),
-            bg_normal="#00E5FF",
-            bg_hover="#33EBFB",
-            fg_normal="#000000",
-            fg_hover="#000000",
-            font=("Arial", 10, "bold"),
+            bg_normal=tema.DESTAQUE,
+            bg_hover=tema.DESTAQUE_HOVER,
+            fg_normal=tema.TEXTO_SOBRE_DESTAQUE,
+            fg_hover=tema.TEXTO_SOBRE_DESTAQUE,
+            font=(tema.FONTE, 10, "bold"),
             padx=12,
             pady=4,
             command=self.salvar_configuracao_ip,
@@ -719,23 +633,23 @@ class AgendadorKumo64x64(tk.Tk):
 
         self.lbl_status_ip = tk.Label(
             frame_ip,
-            text=f"{self.tr('settings_ip_in_use')} {getattr(self, 'ip_matriz', '192.168.1.101')}",
-            font=("Arial", 10, "italic"),
-            fg="#A0A0A0",
-            bg="#2B2B2B",
+            text=f"{self.tr('settings_ip_in_use')} {getattr(self, 'ip_matriz', KUMO_IP_DEFAULT)}",
+            font=(tema.FONTE, 10, "italic"),
+            fg=tema.TEXTO_SECUNDARIO,
+            bg=tema.PAINEL,
         )
         self.lbl_status_ip.pack(side="right", padx=10)
 
         # --- SEÇÃO 2: RÓTULOS DAS PORTAS (64 ENTRADAS E 64 SAÍDAS) ---
-        frame_listas = tk.Frame(frame_config, bg="#141414")
+        frame_listas = tk.Frame(frame_config, bg=tema.FUNDO)
         frame_listas.pack(fill="both", expand=True)
 
         frame_origens = tk.LabelFrame(
             frame_listas,
             text=f" {self.tr('settings_inputs_title')} ",
-            font=("Arial", 11, "bold"),
-            fg="#00E5FF",
-            bg="#2B2B2B",
+            font=(tema.FONTE, 11, "bold"),
+            fg=tema.DESTAQUE,
+            bg=tema.PAINEL,
             bd=0,
             padx=10,
             pady=10,
@@ -745,9 +659,9 @@ class AgendadorKumo64x64(tk.Tk):
         frame_destinos = tk.LabelFrame(
             frame_listas,
             text=f" {self.tr('settings_outputs_title')} ",
-            font=("Arial", 11, "bold"),
-            fg="#00E5FF",
-            bg="#2B2B2B",
+            font=(tema.FONTE, 11, "bold"),
+            fg=tema.DESTAQUE,
+            bg=tema.PAINEL,
             bd=0,
             padx=10,
             pady=10,
@@ -843,15 +757,15 @@ class AgendadorKumo64x64(tk.Tk):
 
         for k, item in self.botoes_nav.items():
             if k == chave_aba:
-                item["button"].configure(fg="#00E5FF")
-                item["indicator"].configure(bg="#00E5FF")
+                item["button"].configure(fg=tema.DESTAQUE)
+                item["indicator"].configure(bg=tema.DESTAQUE)
             else:
-                item["button"].configure(fg="#A0A0A0")
-                item["indicator"].configure(bg="#1E1E1E")
+                item["button"].configure(fg=tema.TEXTO_SECUNDARIO)
+                item["indicator"].configure(bg=tema.CAMPO)
 
     def _hover_nav(self, btn, key, entrada):
         if key != self.aba_ativa:
-            btn.configure(fg="#FFFFFF" if entrada else "#A0A0A0")
+            btn.configure(fg=tema.TEXTO if entrada else tema.TEXTO_SECUNDARIO)
 
     def atualizar_listas_combobox(self):
         self.origens_combo = [
@@ -873,9 +787,7 @@ class AgendadorKumo64x64(tk.Tk):
         caminho_logo = resource_path("logo.png")
         if os.path.exists(caminho_logo):
             try:
-                img_pil = Image.open(caminho_logo)
-                img_pil.thumbnail((280, 100))
-                self.img_logo = ImageTk.PhotoImage(img_pil)
+                self.img_logo = ImageTk.PhotoImage(preparar_logo(Image.open(caminho_logo)))
             except Exception as e:
                 logging.error(f"Erro ao carregar imagem da logo: {e}")
                 self.img_logo = None
@@ -944,18 +856,7 @@ class AgendadorKumo64x64(tk.Tk):
         self.origem_selecionada = None
         self.hora_selecionada = "00"
         self.minuto_selecionado = "00"
-        self.config_frequencia = {
-            "tipo": "recorrente",
-            "dias": [
-                "Segunda-feira",
-                "Terça-feira",
-                "Quarta-feira",
-                "Quinta-feira",
-                "Sexta-feira",
-                "Sábado",
-                "Domingo",
-            ],
-        }
+        self.config_frequencia = {"tipo": "recorrente", "dias": list(CODIGOS_DIAS)}
         self.id_agendamento_em_edicao = None
         self.btn_add.config(text=self.tr("btn_add_schedule_action"))
         self.redefinir_campos_interface()
@@ -983,28 +884,28 @@ class AgendadorKumo64x64(tk.Tk):
         self.btn_minuto.config(text=f"{minuto_num} {self.tr('unit_minutes')}")
 
     def criar_aba_agendador(self):
-        topo_frame = tk.Frame(self.tab_agendador, bg="#141414")
-        topo_frame.pack(fill="x", pady=(15, 5))
+        topo_frame = tk.Frame(self.tab_agendador, bg=tema.FUNDO)
+        topo_frame.pack(fill="x", pady=(18, 8))
 
         if self.img_logo:
-            lbl = tk.Label(topo_frame, image=self.img_logo, bg="#141414")
+            lbl = tk.Label(topo_frame, image=self.img_logo, bg=tema.FUNDO)
             lbl.pack()
         else:
             lbl = tk.Label(
                 topo_frame,
                 text="AjaSchedule",
-                font=("Arial", 18, "bold"),
-                bg="#141414",
-                fg="#FFFFFF",
+                font=(tema.FONTE, 18, "bold"),
+                bg=tema.FUNDO,
+                fg=tema.TEXTO,
             )
             lbl.pack()
 
         frame_top = tk.LabelFrame(
             self.tab_agendador,
             text=f" {self.tr('frame_new_schedule')} ",
-            font=("Arial", 13, "bold"),
-            fg="#00E5FF",
-            bg="#2B2B2B",
+            font=(tema.FONTE, 13, "bold"),
+            fg=tema.DESTAQUE,
+            bg=tema.PAINEL,
             bd=0,
             padx=15,
             pady=15,
@@ -1014,19 +915,19 @@ class AgendadorKumo64x64(tk.Tk):
         tk.Label(
             frame_top,
             text=self.tr("lbl_destination"),
-            bg="#2B2B2B",
-            fg="#FFFFFF",
-            font=("Arial", 11, "bold"),
+            bg=tema.PAINEL,
+            fg=tema.TEXTO,
+            font=(tema.FONTE, 11, "bold"),
         ).grid(row=0, column=0, padx=5, pady=5, sticky="e")
 
         self.btn_destino = HoverButton(
             frame_top,
             text=self.tr("placeholder_select_destination"),
-            bg_normal="#1E1E1E",
-            bg_hover="#3A3A3A",
-            fg_normal="#00E5FF",
-            fg_hover="#00E5FF",
-            font=("Arial", 11, "bold"),
+            bg_normal=tema.CAMPO,
+            bg_hover=tema.HOVER,
+            fg_normal=tema.DESTAQUE,
+            fg_hover=tema.DESTAQUE,
+            font=(tema.FONTE, 11, "bold"),
             width=22,
             pady=4,
             command=self.abrir_seletor_destino,
@@ -1036,19 +937,19 @@ class AgendadorKumo64x64(tk.Tk):
         tk.Label(
             frame_top,
             text=self.tr("lbl_source"),
-            bg="#2B2B2B",
-            fg="#FFFFFF",
-            font=("Arial", 11, "bold"),
+            bg=tema.PAINEL,
+            fg=tema.TEXTO,
+            font=(tema.FONTE, 11, "bold"),
         ).grid(row=0, column=2, padx=5, pady=5, sticky="e")
 
         self.btn_origem = HoverButton(
             frame_top,
             text=self.tr("placeholder_select_source"),
-            bg_normal="#1E1E1E",
-            bg_hover="#3A3A3A",
-            fg_normal="#00E5FF",
-            fg_hover="#00E5FF",
-            font=("Arial", 11, "bold"),
+            bg_normal=tema.CAMPO,
+            bg_hover=tema.HOVER,
+            fg_normal=tema.DESTAQUE,
+            fg_hover=tema.DESTAQUE,
+            font=(tema.FONTE, 11, "bold"),
             width=22,
             pady=4,
             command=self.abrir_seletor_origem,
@@ -1058,9 +959,9 @@ class AgendadorKumo64x64(tk.Tk):
         tk.Label(
             frame_top,
             text=self.tr("lbl_frequency"),
-            bg="#2B2B2B",
-            fg="#FFFFFF",
-            font=("Arial", 11, "bold"),
+            bg=tema.PAINEL,
+            fg=tema.TEXTO,
+            font=(tema.FONTE, 11, "bold"),
         ).grid(row=0, column=4, padx=5, pady=5, sticky="e")
 
         self.btn_dias = HoverButton(
@@ -1068,11 +969,11 @@ class AgendadorKumo64x64(tk.Tk):
             text=self.formatar_texto_frequencia(
                 self.config_frequencia.get("dias", [])
             ),
-            bg_normal="#1E1E1E",
-            bg_hover="#3A3A3A",
-            fg_normal="#00E5FF",
-            fg_hover="#00E5FF",
-            font=("Arial", 11, "bold"),
+            bg_normal=tema.CAMPO,
+            bg_hover=tema.HOVER,
+            fg_normal=tema.DESTAQUE,
+            fg_hover=tema.DESTAQUE,
+            font=(tema.FONTE, 11, "bold"),
             padx=8,
             pady=4,
             command=self.abrir_seletor_dias,
@@ -1082,22 +983,22 @@ class AgendadorKumo64x64(tk.Tk):
         tk.Label(
             frame_top,
             text=self.tr("lbl_time"),
-            bg="#2B2B2B",
-            fg="#FFFFFF",
-            font=("Arial", 11, "bold"),
+            bg=tema.PAINEL,
+            fg=tema.TEXTO,
+            font=(tema.FONTE, 11, "bold"),
         ).grid(row=0, column=6, padx=5, pady=5, sticky="e")
 
-        frame_horario = tk.Frame(frame_top, bg="#2B2B2B")
+        frame_horario = tk.Frame(frame_top, bg=tema.PAINEL)
         frame_horario.grid(row=0, column=7, padx=5, pady=5)
 
         self.btn_hora = HoverButton(
             frame_horario,
             text=f"00 {self.tr('unit_hours')}",
-            bg_normal="#1E1E1E",
-            bg_hover="#3A3A3A",
-            fg_normal="#00E5FF",
-            fg_hover="#00E5FF",
-            font=("Arial", 11, "bold"),
+            bg_normal=tema.CAMPO,
+            bg_hover=tema.HOVER,
+            fg_normal=tema.DESTAQUE,
+            fg_hover=tema.DESTAQUE,
+            font=(tema.FONTE, 11, "bold"),
             width=5,
             pady=4,
             command=self.abrir_seletor_hora,
@@ -1107,19 +1008,19 @@ class AgendadorKumo64x64(tk.Tk):
         tk.Label(
             frame_horario,
             text=":",
-            bg="#2B2B2B",
-            fg="#FFFFFF",
-            font=("Arial", 12, "bold"),
+            bg=tema.PAINEL,
+            fg=tema.TEXTO,
+            font=(tema.FONTE, 12, "bold"),
         ).pack(side="left", padx=2)
 
         self.btn_minuto = HoverButton(
             frame_horario,
             text=f"00 {self.tr('unit_minutes')}",
-            bg_normal="#1E1E1E",
-            bg_hover="#3A3A3A",
-            fg_normal="#00E5FF",
-            fg_hover="#00E5FF",
-            font=("Arial", 11, "bold"),
+            bg_normal=tema.CAMPO,
+            bg_hover=tema.HOVER,
+            fg_normal=tema.DESTAQUE,
+            fg_hover=tema.DESTAQUE,
+            font=(tema.FONTE, 11, "bold"),
             width=5,
             pady=4,
             command=self.abrir_seletor_minuto,
@@ -1129,11 +1030,11 @@ class AgendadorKumo64x64(tk.Tk):
         btn_agora = HoverButton(
             frame_horario,
             text=self.tr("btn_now"),
-            bg_normal="#3A3A3A",
-            bg_hover="#555555",
-            fg_normal="#00E5FF",
-            fg_hover="#FFFFFF",
-            font=("Arial", 11, "bold"),
+            bg_normal=tema.HOVER,
+            bg_hover=tema.HOVER_FORTE,
+            fg_normal=tema.DESTAQUE,
+            fg_hover=tema.TEXTO,
+            font=(tema.FONTE, 11, "bold"),
             padx=4,
             pady=4,
             command=self.definir_horario_atual,
@@ -1143,11 +1044,11 @@ class AgendadorKumo64x64(tk.Tk):
         self.btn_add = HoverButton(
             frame_top,
             text=self.tr("btn_add_schedule_action"),
-            bg_normal="#00E5FF",
-            bg_hover="#33EBFB",
-            fg_normal="#000000",
-            fg_hover="#000000",
-            font=("Arial", 11, "bold"),
+            bg_normal=tema.DESTAQUE,
+            bg_hover=tema.DESTAQUE_HOVER,
+            fg_normal=tema.TEXTO_SOBRE_DESTAQUE,
+            fg_hover=tema.TEXTO_SOBRE_DESTAQUE,
+            font=(tema.FONTE, 11, "bold"),
             padx=14,
             pady=5,
             command=self.adicionar_agendamento,
@@ -1158,7 +1059,7 @@ class AgendadorKumo64x64(tk.Tk):
         )
 
         # Container Isolado para Tabela e Scrollbar
-        frame_tabela = tk.Frame(self.tab_agendador, bg="#141414")
+        frame_tabela = tk.Frame(self.tab_agendador, bg=tema.FUNDO)
         frame_tabela.pack(expand=True, fill="both", padx=20, pady=(0, 5))
 
         cols = ("ID", "Destino", "Origem", "Frequencia", "Horario", "Status")
@@ -1179,12 +1080,12 @@ class AgendadorKumo64x64(tk.Tk):
         self.tree.heading("Status", text=self.tr("col_status"))
 
         # Configuração das larguras e alinhamentos
-        self.tree.column("ID", width=50, anchor="center")
-        self.tree.column("Destino", width=250, anchor="w")
-        self.tree.column("Origem", width=250, anchor="w")
-        self.tree.column("Frequencia", width=200, anchor="center")
-        self.tree.column("Horario", width=100, anchor="center")
-        self.tree.column("Status", width=120, anchor="center")
+        self.tree.column("ID", width=50, minwidth=40, anchor="center", stretch=False)
+        self.tree.column("Destino", width=260, minwidth=160, anchor="w")
+        self.tree.column("Origem", width=260, minwidth=160, anchor="w")
+        self.tree.column("Frequencia", width=230, minwidth=150, anchor="center")
+        self.tree.column("Horario", width=100, minwidth=90, anchor="center", stretch=False)
+        self.tree.column("Status", width=190, minwidth=170, anchor="center", stretch=False)
 
         scrollbar = ttk.Scrollbar(
             frame_tabela, orient="vertical", command=self.tree.yview
@@ -1202,17 +1103,17 @@ class AgendadorKumo64x64(tk.Tk):
         self.tree.bind("<BackSpace>", lambda event: self.remover_agendamento())
 
         # RODAPÉ COM OS BOTÕES DE AÇÃO
-        frame_botoes_acoes = tk.Frame(self.tab_agendador, bg="#141414")
+        frame_botoes_acoes = tk.Frame(self.tab_agendador, bg=tema.FUNDO)
         frame_botoes_acoes.pack(fill="x", padx=20, pady=(0, 15))
 
         self.btn_editar = HoverButton(
             frame_botoes_acoes,
             text=self.tr("btn_edit_selected"),
-            bg_normal="#2B2B2B",
-            bg_hover="#3E3E3E",
-            fg_normal="#FFFFFF",
-            fg_hover="#FFFFFF",
-            font=("Arial", 10, "bold"),
+            bg_normal=tema.PAINEL,
+            bg_hover=tema.HOVER,
+            fg_normal=tema.TEXTO,
+            fg_hover=tema.TEXTO,
+            font=(tema.FONTE, 10, "bold"),
             padx=15,
             pady=5,
             command=self.carregar_agendamento_para_edicao,
@@ -1222,11 +1123,11 @@ class AgendadorKumo64x64(tk.Tk):
         self.btn_remover = HoverButton(
             frame_botoes_acoes,
             text=self.tr("btn_remove_selected"),
-            bg_normal="#FF5252",
-            bg_hover="#FF7373",
-            fg_normal="#FFFFFF",
-            fg_hover="#FFFFFF",
-            font=("Arial", 10, "bold"),
+            bg_normal=tema.PERIGO,
+            bg_hover=tema.PERIGO_HOVER,
+            fg_normal=tema.TEXTO,
+            fg_hover=tema.TEXTO,
+            font=(tema.FONTE, 10, "bold"),
             padx=15,
             pady=5,
             command=self.remover_agendamento,
@@ -1236,11 +1137,11 @@ class AgendadorKumo64x64(tk.Tk):
         self.btn_executar = HoverButton(
             frame_botoes_acoes,
             text=self.tr("btn_run_now"),
-            bg_normal="#00E5FF",
-            bg_hover="#33EBFB",
-            fg_normal="#000000",
-            fg_hover="#000000",
-            font=("Arial", 10, "bold"),
+            bg_normal=tema.DESTAQUE,
+            bg_hover=tema.DESTAQUE_HOVER,
+            fg_normal=tema.TEXTO_SOBRE_DESTAQUE,
+            fg_hover=tema.TEXTO_SOBRE_DESTAQUE,
+            font=(tema.FONTE, 10, "bold"),
             padx=15,
             pady=5,
             command=self.forcar_execucao_agora,
@@ -1357,21 +1258,11 @@ class AgendadorKumo64x64(tk.Tk):
         def callback_cancelar():
             self.resetar_formulario()
 
-        dias_todos = [
-            self.tr("day_monday"),
-            self.tr("day_tuesday"),
-            self.tr("day_wednesday"),
-            self.tr("day_thursday"),
-            self.tr("day_friday"),
-            self.tr("day_saturday"),
-            self.tr("day_sunday")
-        ]
-
         if getattr(self, "id_agendamento_em_edicao", None) is None:
             if not getattr(self, "config_frequencia", None) or not self.config_frequencia.get("dias"):
                 self.config_frequencia = {
                     "tipo": "recorrente",
-                    "dias": dias_todos.copy()
+                    "dias": list(CODIGOS_DIAS)
                 }
 
         SeletorDiasPopup(
@@ -1534,6 +1425,23 @@ class AgendadorKumo64x64(tk.Tk):
             tipo_agendamento = self.config_frequencia.get("tipo", "recorrente")
             dias_lista = self.config_frequencia.get("dias", []) if tipo_agendamento == "recorrente" else []
             data_unica = self.config_frequencia.get("data", "") if tipo_agendamento == "unico" else ""
+
+            # Sem estas validações o agendamento era salvo mas nunca disparava
+            if tipo_agendamento == "unico":
+                data_normalizada = normalizar_data(data_unica)
+                if not data_normalizada:
+                    messagebox.showwarning(
+                        self.tr("msg_select_item_title"),
+                        self.tr("msg_invalid_date", data=data_unica),
+                    )
+                    return
+                data_unica = data_normalizada
+            elif not normalizar_dias(dias_lista):
+                messagebox.showwarning(
+                    self.tr("msg_select_item_title"),
+                    self.tr("msg_no_days_selected"),
+                )
+                return
 
             str_time_at = self.tr("log_time_at")
 
@@ -1812,35 +1720,37 @@ class AgendadorKumo64x64(tk.Tk):
                     nome_destino=item.get("destino_nome", nome_dest_default),
                     nome_origem=item.get("origem_nome", nome_orig_default),
                     origem_acao=origem_acao_traduzida,
-                    tipo_agendamento=item.get("tipo", tipo_agendamento_default)
+                    tipo_agendamento=item.get("tipo", tipo_agendamento_default),
+                    item_uuid=item.get("uuid"),
+                    manual=True,
                 )
             else:
                 logging.warning(f"Item selecionado na tabela ({sel}) não foi localizado na memória.")
 
     def criar_aba_monitoramento(self):
-        frame_info = tk.Frame(self.tab_monitoramento, bg="#141414")
+        frame_info = tk.Frame(self.tab_monitoramento, bg=tema.FUNDO)
         frame_info.pack(fill="x", padx=20, pady=10)
 
         lbl_tit = tk.Label(
             frame_info,
             text=self.tr("rt_panel_title"),
-            font=("Arial", 14, "bold"),
-            fg="#00E5FF",
-            bg="#141414",
+            font=(tema.FONTE, 14, "bold"),
+            fg=tema.DESTAQUE,
+            bg=tema.FUNDO,
         )
         lbl_tit.pack(side="left")
 
-        self.frame_cards_scroll = tk.Frame(self.tab_monitoramento, bg="#141414")
+        self.frame_cards_scroll = tk.Frame(self.tab_monitoramento, bg=tema.FUNDO)
         self.frame_cards_scroll.pack(expand=True, fill="both", padx=20, pady=10)
 
         self.canvas = tk.Canvas(
-            self.frame_cards_scroll, bg="#141414", highlightthickness=0
+            self.frame_cards_scroll, bg=tema.FUNDO, highlightthickness=0
         )
         scrollbar_mon = ttk.Scrollbar(
             self.frame_cards_scroll, orient="vertical", command=self.canvas.yview
         )
 
-        self.container_cards = tk.Frame(self.canvas, bg="#141414")
+        self.container_cards = tk.Frame(self.canvas, bg=tema.FUNDO)
         self.container_cards.bind(
             "<Configure>",
             lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")),
@@ -1852,10 +1762,19 @@ class AgendadorKumo64x64(tk.Tk):
         self.canvas.pack(side="left", expand=True, fill="both")
         scrollbar_mon.pack(side="right", fill="y")
 
-        self.canvas.bind(
-            "<Configure>",
-            lambda event: self.canvas.itemconfig(self.canvas_window_id, width=event.width)
-        )
+        self._largura_cards = 0
+        self._redesenho_cards = None
+
+        def ao_redimensionar(event):
+            self.canvas.itemconfig(self.canvas_window_id, width=event.width)
+            # redesenha os cards (quebra de linha) só quando a largura muda de verdade
+            if abs(event.width - self._largura_cards) > 40:
+                self._largura_cards = event.width
+                if self._redesenho_cards:
+                    self.after_cancel(self._redesenho_cards)
+                self._redesenho_cards = self.after(150, self.atualizar_painel_monitoramento)
+
+        self.canvas.bind("<Configure>", ao_redimensionar)
 
         self._bind_mousewheel_area(self.canvas)
         self._bind_mousewheel_area(self.container_cards)
@@ -1957,9 +1876,9 @@ class AgendadorKumo64x64(tk.Tk):
                 lbl_vazio = tk.Label(
                     self.container_cards,
                     text=texto_vazio,
-                    font=("Arial", 13, "italic"),
-                    fg="#888888",
-                    bg="#141414",
+                    font=(tema.FONTE, 13, "italic"),
+                    fg=tema.TEXTO_FRACO,
+                    bg=tema.FUNDO,
                     pady=20,
                 )
                 lbl_vazio.pack()
@@ -1968,6 +1887,10 @@ class AgendadorKumo64x64(tk.Tk):
             col = 0
             row = 0
             hoje_str = time.strftime("%Y-%m-%d")
+            largura_canvas = self.canvas.winfo_width()
+            if largura_canvas < 300:  # janela ainda não desenhada
+                largura_canvas = max(self.winfo_screenwidth() - 80, 900)
+            largura_texto_card = max(220, largura_canvas // 3 - 70)
 
             for d_num, agendados in destinos_agendados.items():
                 # Busca segura do nome do destino (funciona para dict ou list)
@@ -1992,9 +1915,9 @@ class AgendadorKumo64x64(tk.Tk):
                 card = tk.LabelFrame(
                     self.container_cards,
                     text=f" {prefixo_dest} [{d_num:02d}] {nome_dest} ",
-                    font=("Arial", 12, "bold"),
-                    fg="#00E5FF",
-                    bg="#2B2B2B",
+                    font=(tema.FONTE, 12, "bold"),
+                    fg=tema.DESTAQUE,
+                    bg=tema.PAINEL,
                     bd=0,
                     padx=12,
                     pady=12,
@@ -2002,34 +1925,33 @@ class AgendadorKumo64x64(tk.Tk):
                 card.grid(row=row, column=col, padx=10, pady=10, sticky="nsew")
                 self._bind_mousewheel_area(card)
 
-                for a in agendados:
-                    foi_hoje = a.get("ultimo_dia_executado", "") == hoje_str
-                    status_color = "#00FF66" if foi_hoje else "#FFCC00"
+                for a in sorted(agendados, key=lambda x: x.get("horario", "")):
+                    if self._falhou_hoje(a):
+                        status_color = tema.ERRO
+                        status_txt = self.tr(a.get("falha_status") or "status_failed")
+                    elif a.get("ultimo_dia_executado", "") == hoje_str:
+                        status_color, status_txt = tema.SUCESSO, self.tr("rt_status_executed")
+                    else:
+                        status_color, status_txt = tema.ALERTA, self.tr("rt_status_waiting")
 
-                    # Traduções seguras dos status
-                    try:
-                        status_txt = self.tr("rt_status_executed") if foi_hoje else self.tr("rt_status_waiting")
-                    except Exception:
-                        status_txt = "Executado" if foi_hoje else "Aguardando"
-
-                    freq_raw = a.get("frequencia", "")
-                    try:
-                        freq_exibicao = self._formatar_frequencia_exibicao(freq_raw)
-                    except Exception:
-                        freq_exibicao = freq_raw
+                    freq_exibicao = self.texto_frequencia_item(a)
 
                     orig_num = a.get("origem_num", 1)
-                    orig_nome = a.get("origem_nome", f"Origem {orig_num:02d}")
+                    orig_nome = (
+                        self.origens_nomes.get(orig_num) if isinstance(self.origens_nomes, dict) else None
+                    ) or a.get("origem_nome") or f"{self.tr('label_source')} {orig_num:02d}"
                     horario = a.get("horario", "--:--:--")
 
                     txt_evento = f"• [{freq_exibicao}] {horario} -> [{orig_num:02d}] {orig_nome} ({status_txt})"
                     lbl_ev = tk.Label(
                         card,
                         text=txt_evento,
-                        font=("Arial", 11, "bold"),
+                        font=(tema.FONTE, 11, "bold"),
                         fg=status_color,
-                        bg="#2B2B2B",
+                        bg=tema.PAINEL,
                         anchor="w",
+                        justify="left",
+                        wraplength=largura_texto_card,
                     )
                     lbl_ev.pack(fill="x", pady=2)
                     self._bind_mousewheel_area(lbl_ev)
@@ -2039,22 +1961,26 @@ class AgendadorKumo64x64(tk.Tk):
                     col = 0
                     row += 1
 
+            # 3 colunas de mesma largura que acompanham a largura da janela
+            for c in range(3):
+                self.container_cards.grid_columnconfigure(c, weight=1, uniform="cards")
+
         except Exception as e:
             logging.error(f"Erro ao atualizar painel de monitoramento: {e}", exc_info=True)
 
     def criar_aba_logs(self):
         """Cria e conecta a caixa de logs na interface de maneira segura."""
-        frame_logs = tk.Frame(self.tab_logs, bg="#141414")
+        frame_logs = tk.Frame(self.tab_logs, bg=tema.FUNDO)
         frame_logs.pack(expand=True, fill="both", padx=20, pady=15)
 
         self.txt_logs = tk.Text(
             frame_logs,
-            bg="#0F0F0F",
-            fg="#00FF66",
-            font=("Consolas", 12),
+            bg=tema.FUNDO_LOG,
+            fg=tema.SUCESSO,
+            font=(tema.FONTE_MONO, 12),
             bd=0,
             highlightthickness=1,
-            highlightbackground="#333333"
+            highlightbackground=tema.BORDA
         )
         scrollbar_log = ttk.Scrollbar(
             frame_logs, orient="vertical", command=self.txt_logs.yview
@@ -2075,41 +2001,62 @@ class AgendadorKumo64x64(tk.Tk):
         self.atualizar_tabela_e_agendamentos()
         self.atualizar_painel_monitoramento()
 
+    def _registrar_resultado(self, item_uuid, chave_falha=None):
+        """
+        Guarda se a última comutação do dia falhou (e por quê), para o status
+        não mostrar "executado" quando a matriz não respondeu.
+        chave_falha=None significa sucesso.
+        """
+        item = next((a for a in self.agendamentos if a.get("uuid") == item_uuid), None)
+        if not item:
+            return
+        antes = (item.get("falha_dia"), item.get("falha_status"))
+        if chave_falha is None:
+            item.pop("falha_dia", None)
+            item.pop("falha_status", None)
+        else:
+            item["falha_dia"] = time.strftime("%Y-%m-%d")
+            item["falha_status"] = chave_falha
+        if (item.get("falha_dia"), item.get("falha_status")) == antes:
+            return  # nada mudou: preserva o status exibido (ex.: "Executado manualmente")
+        self.salvar_agendamentos()
+        self.atualizar_tabela_e_agendamentos()
+        self.atualizar_painel_monitoramento()
+
+    @staticmethod
+    def _falhou_hoje(item):
+        return item.get("falha_dia", "") == time.strftime("%Y-%m-%d")
+
+    @classmethod
+    def _executado_hoje(cls, item):
+        return (
+            item.get("ultimo_dia_executado", "") == time.strftime("%Y-%m-%d")
+            and not cls._falhou_hoje(item)
+        )
+
+    def texto_frequencia_item(self, item):
+        """Frequência para exibição, calculada a partir dos dados (não do texto salvo)."""
+        if item.get("tipo") in ("unico", "unica"):
+            data = normalizar_data(item.get("data_unica", ""))
+            if data:
+                a, m, d = data.split("-")
+                return f"{self.tr('freq_once')} ({d}/{m}/{a})"
+            return self.tr("freq_once")
+
+        indices = sorted(normalizar_dias(item.get("dias_lista", [])))
+        if len(indices) == 7:
+            return self.tr("freq_everyday")
+        if not indices:
+            return str(item.get("frequencia", ""))
+        chaves = ["day_mon_short", "day_tue_short", "day_wed_short", "day_thu_short",
+                  "day_fri_short", "day_sat_short", "day_sun_short"]
+        return ", ".join(self.tr(chaves[i]).capitalize() for i in indices)
+
     def atualizar_tabela_e_agendamentos(self):
         if hasattr(self, "tree") and self.tree:
-            self.tree.tag_configure("fonte_tabela", font=("Arial", 11, "bold"))
-
-        mapa_status = {
-            "AGUARDANDO HORÁRIO": "status_waiting_time",
-            "EXECUTADO": "status_executed",
-            "DESATIVADO": "status_disabled",
-            "CONCLUÍDO (ÚNICO)": "status_executed"
-        }
-
-        # Dicionário de frequência cobrindo textos inteiros e siglas de 3 letras
-        mapa_freq = {
-            "TODOS OS DIAS": "freq_everyday",
-            "EVERY DAY": "freq_everyday",
-            "APENAS UMA VEZ": "freq_once",
-            "ONCE ONLY": "freq_once",
-            # Nomes de dias por extenso
-            "SEGUNDA-FEIRA": "day_monday",
-            "TERÇA-FEIRA": "day_tuesday",
-            "QUARTA-FEIRA": "day_wednesday",
-            "QUINTA-FEIRA": "day_thursday",
-            "SEXTA-FEIRA": "day_friday",
-            "SÁBADO": "day_saturday",
-            "DOMINGO": "day_sunday",
-            # Siglas dos dias
-            "SEG": "day_mon_short",
-            "TER": "day_tue_short",
-            "QUA": "day_wed_short",
-            "QUI": "day_thu_short",
-            "SEX": "day_fri_short",
-            "SAB": "day_sat_short",
-            "SÁB": "day_sat_short",
-            "DOM": "day_sun_short"
-        }
+            self.tree.tag_configure("fonte_tabela", font=(tema.FONTE, 11))
+            self.tree.tag_configure("executado", foreground=tema.SUCESSO)
+            self.tree.tag_configure("falhou", foreground=tema.ERRO)
 
         # ✅ Atualização dos nomes de destino e origem nos agendamentos (compatível com Dicionário e Lista)
         for item in self.agendamentos:
@@ -2149,29 +2096,15 @@ class AgendadorKumo64x64(tk.Tk):
             d_num = item["destino_num"]
             o_num = item["origem_num"]
 
-            status_chave = "status_waiting_time"
-            if item.get("tipo") == "unico" and item.get("ultimo_dia_executado"):
-                status_chave = "status_executed"
-
-            status_traduzido = self.tr(status_chave)
-            freq_raw = str(item.get("frequencia", "")).upper().strip()
-            
-            # Trata frequências compostas por vírgula ("QUA, QUI, SEX, SAB, DOM")
-            if "," in freq_raw:
-                dias = [d.strip() for d in freq_raw.split(",")]
-                if len(dias) == 7:
-                    frequencia_traduzida = self.tr("freq_everyday")
-                else:
-                    dias_traduzidos = [self.tr(mapa_freq.get(d, d)) for d in dias]
-                    frequencia_traduzida = ", ".join(dias_traduzidos)
+            executado_hoje = self._executado_hoje(item)
+            falhou_hoje = self._falhou_hoje(item)
+            if falhou_hoje:
+                status_str = self.tr(item.get("falha_status") or "status_failed").upper()
+                tag_status = "falhou"
+            elif executado_hoje:
+                status_str, tag_status = self.tr("status_done_today"), "executado"
             else:
-                chave_freq = mapa_freq.get(freq_raw)
-                frequencia_traduzida = self.tr(chave_freq) if chave_freq else freq_raw
-
-            destino_str = f"[{d_num:02d}] {item['destino_nome']}".upper()
-            origem_str = f"[{o_num:02d}] {item['origem_nome']}".upper()
-            frequencia_str = frequencia_traduzida.upper()
-            status_str = status_traduzido.upper()
+                status_str, tag_status = self.tr("status_waiting_time"), "aguardando"
 
             self.tree.insert(
                 "",
@@ -2179,13 +2112,13 @@ class AgendadorKumo64x64(tk.Tk):
                 iid=item["uuid"],
                 values=(
                     item["id"],
-                    destino_str,
-                    origem_str,
-                    frequencia_str,
+                    f"[{d_num:02d}] {item['destino_nome']}",
+                    f"[{o_num:02d}] {item['origem_nome']}",
+                    self.texto_frequencia_item(item),
                     item["horario"],
                     status_str,
                 ),
-                tags=("fonte_tabela",)
+                tags=("fonte_tabela", tag_status),
             )
 
         if hasattr(self, "footer_label") and self.footer_label:
@@ -2199,61 +2132,61 @@ class AgendadorKumo64x64(tk.Tk):
         lbl = tk.Label(
             frame_pai,
             text=txt_titulo,
-            bg="#2B2B2B",
-            fg="#FFFFFF",
-            font=("Arial", 11, "bold")
+            bg=tema.PAINEL,
+            fg=tema.TEXTO,
+            font=(tema.FONTE, 11, "bold")
         )
         lbl.pack(anchor="w")
 
-        frame_top_search = tk.Frame(frame_pai, bg="#2B2B2B")
+        frame_top_search = tk.Frame(frame_pai, bg=tema.PAINEL)
         frame_top_search.pack(fill="x", pady=5)
 
         tk.Label(
             frame_top_search,
             text=self.tr("lbl_filter"),
-            bg="#2B2B2B",
-            fg="#A0A0A0",
-            font=("Arial", 11)
+            bg=tema.PAINEL,
+            fg=tema.TEXTO_SECUNDARIO,
+            font=(tema.FONTE, 11)
         ).pack(side="left", padx=(0, 5))
 
         entry_filtro = tk.Entry(
             frame_top_search,
-            bg="#1E1E1E",
-            fg="#00E5FF",
-            font=("Arial", 12),
+            bg=tema.CAMPO,
+            fg=tema.DESTAQUE,
+            font=(tema.FONTE, 12),
             bd=0,
             highlightthickness=1,
-            highlightbackground="#444444",
-            insertbackground="#FFFFFF"
+            highlightbackground=tema.BORDA,
+            insertbackground=tema.TEXTO
         )
         entry_filtro.pack(side="left", fill="x", expand=True, padx=(0, 5))
 
         btn_editar = HoverButton(
             frame_top_search,
             text=self.tr("btn_edit_label"),
-            bg_normal="#00E5FF",
-            bg_hover="#33EBFB",
-            fg_normal="#000000",
-            fg_hover="#000000",
-            font=("Arial", 10, "bold"),
+            bg_normal=tema.DESTAQUE,
+            bg_hover=tema.DESTAQUE_HOVER,
+            fg_normal=tema.TEXTO_SOBRE_DESTAQUE,
+            fg_hover=tema.TEXTO_SOBRE_DESTAQUE,
+            font=(tema.FONTE, 10, "bold"),
             padx=10,
             pady=3
         )
         btn_editar.pack(side="right")
 
-        frame_list = tk.Frame(frame_pai, bg="#2B2B2B")
+        frame_list = tk.Frame(frame_pai, bg=tema.PAINEL)
         frame_list.pack(fill="both", expand=True, pady=5)
 
         listbox = tk.Listbox(
             frame_list,
-            bg="#1E1E1E",
-            fg="#FFFFFF",
+            bg=tema.CAMPO,
+            fg=tema.TEXTO,
             bd=0,
             activestyle="none",
             highlightthickness=0,
-            selectbackground="#00E5FF",
-            selectforeground="#000000",
-            font=("Consolas", 12),
+            selectbackground=tema.DESTAQUE,
+            selectforeground=tema.TEXTO_SOBRE_DESTAQUE,
+            font=(tema.FONTE_MONO, 12),
             exportselection=False
         )
         scrollbar = ttk.Scrollbar(frame_list, orient="vertical", command=listbox.yview)
@@ -2298,13 +2231,13 @@ class AgendadorKumo64x64(tk.Tk):
                 return
 
             idx_filtrado = selecao[0]
-            idx_real = mapeamento_indices[idx_filtrado]
-            num_porta = idx_real + 1
+            idx_real = mapeamento_indices[idx_filtrado]  # já é o número da porta (1..64)
+            num_porta = idx_real
             nome_atual = lista_dados[idx_real]
 
             pop = tk.Toplevel(self)
             pop.title(f"{self.tr('btn_edit_selected')} - {titulo_tipo} [{num_porta:02d}]")
-            pop.configure(bg="#1E1E1E")
+            pop.configure(bg=tema.CAMPO)
             pop.geometry("380x150")
             pop.resizable(False, False)
             pop.transient(self)
@@ -2318,20 +2251,20 @@ class AgendadorKumo64x64(tk.Tk):
             tk.Label(
                 pop,
                 text=f"{self.tr('btn_edit_selected')} {titulo_tipo} [{num_porta:02d}]:",
-                font=("Arial", 12, "bold"),
-                fg="#00E5FF",
-                bg="#1E1E1E"
+                font=(tema.FONTE, 12, "bold"),
+                fg=tema.DESTAQUE,
+                bg=tema.CAMPO
             ).pack(pady=(15, 5))
 
             entry_novo_nome = tk.Entry(
                 pop,
-                font=("Arial", 12),
-                bg="#2B2B2B",
-                fg="#FFFFFF",
-                insertbackground="#FFFFFF",
+                font=(tema.FONTE, 12),
+                bg=tema.PAINEL,
+                fg=tema.TEXTO,
+                insertbackground=tema.TEXTO,
                 bd=0,
                 highlightthickness=1,
-                highlightbackground="#444444",
+                highlightbackground=tema.BORDA,
                 width=35
             )
             entry_novo_nome.pack(pady=5, padx=20)
@@ -2363,11 +2296,11 @@ class AgendadorKumo64x64(tk.Tk):
             btn_confirmar = HoverButton(
                 pop,
                 text=self.tr("btn_save_changes"),
-                bg_normal="#00E5FF",
-                bg_hover="#33EBFB",
-                fg_normal="#000000",
-                fg_hover="#000000",
-                font=("Arial", 11, "bold"),
+                bg_normal=tema.DESTAQUE,
+                bg_hover=tema.DESTAQUE_HOVER,
+                fg_normal=tema.TEXTO_SOBRE_DESTAQUE,
+                fg_hover=tema.TEXTO_SOBRE_DESTAQUE,
+                font=(tema.FONTE, 11, "bold"),
                 padx=15,
                 pady=4,
                 command=confirmar
@@ -2388,7 +2321,8 @@ class AgendadorKumo64x64(tk.Tk):
 
     def salvar_configuracao_ip(self):
         novo_ip = self.entry_ip.get().strip()
-        padrao_ip = r"^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$"
+        # IPv4 com porta opcional (ex.: 127.0.0.1:8080 para o simulador)
+        padrao_ip = r"^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(:\d{1,5})?$"
 
         if not re.match(padrao_ip, novo_ip):
             messagebox.showerror(
@@ -2399,11 +2333,26 @@ class AgendadorKumo64x64(tk.Tk):
 
         ip_anterior = self.ip_matriz
         self.ip_matriz = novo_ip
-    
-        # Exemplo formatado usando a função de tradução
+
         self.lbl_status_ip.config(text=f"{_('lbl_current_ip')} {self.ip_matriz}")
 
-        # Tradução com interpolação de variáveis ({old} e {new})
+        # Persiste no config.json preservando as demais chaves (ex.: idioma)
+        config_data = {}
+        if os.path.exists(self.arquivo_config):
+            try:
+                with open(self.arquivo_config, "r", encoding="utf-8") as f:
+                    config_data = json.load(f)
+            except Exception:
+                config_data = {}
+        config_data["ip_matriz"] = self.ip_matriz
+        try:
+            with open(self.arquivo_config, "w", encoding="utf-8") as f:
+                json.dump(config_data, f, indent=4)
+        except Exception as e:
+            logging.error(self.tr("log_ip_save_error", err=e))
+            messagebox.showerror(self.tr("error"), f"{self.tr('msg_ip_save_failed')}: {e}")
+            return
+
         log_msg = _("log_ip_changed", old=ip_anterior, new=self.ip_matriz)
         logging.info(log_msg)
 
@@ -2413,41 +2362,59 @@ class AgendadorKumo64x64(tk.Tk):
             msg_sucesso
         )
 
+    def verificar_agendamentos(self, agora=None):
+        """
+        Dispara os agendamentos vencidos. Separado do loop para poder ser
+        chamado diretamente em testes com um 'agora' simulado.
+        Retorna a lista de agendamentos disparados.
+        """
+        agora = agora or datetime.now()
+        hoje_data = agora.strftime("%Y-%m-%d")
+        disparados = []
+
+        for item in list(self.agendamentos):
+            if not agendamento_deve_executar(item, agora):
+                continue
+
+            item["ultimo_dia_executado"] = hoje_data
+            disparados.append(item)
+
+            self.comutar_input(
+                item_id=item["id"],
+                posicao_destino=item["destino_num"],
+                entrada_origem=item["origem_num"],
+                nome_destino=item.get("destino_nome", ""),
+                nome_origem=item.get("origem_nome", ""),
+                origem_acao=self.tr("log_scheduled_auto"),
+                tipo_agendamento=item.get("tipo", "recorrente"),
+                item_uuid=item.get("uuid"),
+            )
+
+        if disparados:
+            self.salvar_agendamentos()
+            self.atualizar_painel_monitoramento()
+        return disparados
+
+    def _processar_fila_ui(self):
+        while True:
+            try:
+                func = self._fila_ui.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                func()
+            except Exception as e:
+                logging.error(f"Erro ao atualizar a interface: {e}", exc_info=True)
+        self.after(100, self._processar_fila_ui)
+
     def loop_agendador(self):
-        while self.agendador_ativo:
-            agora_hora = time.strftime("%H:%M:%S")
-            hoje_data = time.strftime("%Y-%m-%d")
-            dia_semana_hoje = MAP_DIAS_INDEX[time.localtime().tm_wday]
-
-            for item in list(self.agendamentos):
-                tipo_agendamento = item.get("tipo", "recorrente")
-                nao_executado_hoje = item.get("ultimo_dia_executado", "") != hoje_data
-
-                frequencia_valida = False
-
-                if tipo_agendamento == "unico":
-                    data_evento = item.get("data_unica", "")
-                    if data_evento == hoje_data and item.get("ultimo_dia_executado", "") != hoje_data:
-                        frequencia_valida = True
-                else:
-                    frequencia_valida = dia_semana_hoje in item.get("dias_lista", [])
-
-                if frequencia_valida and nao_executado_hoje and item["horario"] == agora_hora:
-                    item["ultimo_dia_executado"] = hoje_data
-                    self.salvar_agendamentos()
-                    
-                    str_acao_auto = self.tr("log_scheduled_auto")
-                    self.comutar_input(
-                        item_id=item["id"],
-                        posicao_destino=item["destino_num"],
-                        entrada_origem=item["origem_num"],
-                        nome_destino=item["destino_nome"],
-                        nome_origem=item["origem_nome"],
-                        origem_acao=str_acao_auto,
-                        tipo_agendamento=tipo_agendamento
-                    )
-
-            time.sleep(0.8)
+        if not self.agendador_ativo:
+            return
+        try:
+            self.verificar_agendamentos()
+        except Exception as e:
+            logging.error(f"Erro no loop do agendador: {e}", exc_info=True)
+        self.after(500, self.loop_agendador)
 
     def atualizar_status_tree(self, item_id, novo_status):
         try:
@@ -2476,107 +2443,73 @@ class AgendadorKumo64x64(tk.Tk):
         nome_destino="",
         nome_origem="",
         origem_acao="SISTEMA",
-        tipo_agendamento="recorrente"
+        tipo_agendamento="recorrente",
+        item_uuid=None,
+        manual=False,
     ):
-        url = f"http://{self.ip_matriz}/config"
-        headers = {
-            "Accept": "*/*",
-            "Referer": f"http://{self.ip_matriz}/index.tmpl",
-            "User-Agent": "Mozilla/5.0",
-            "X-Requested-With": "XMLHttpRequest",
-        }
-        cookies = {"session": "invalid"}
+        """Envia a comutação para a KUMO em uma thread e atualiza a UI com o resultado."""
+        cliente = KumoClient(self.ip_matriz)
+        posicao_destino = int(posicao_destino)
+        entrada_origem = int(entrada_origem)
 
-        def safe_after(ms, func):
-            try:
-                self.after(ms, func)
-            except Exception:
-                pass
+        def safe_after(_ms, func):
+            self._fila_ui.put(func)
+
+        def descrever_origem(num):
+            if num is None:
+                return self.tr("status_unknown")
+            nome = (
+                self.origens_nomes.get(num) if isinstance(self.origens_nomes, dict) else None
+            ) or f"{self.tr('label_source')} {num:02d}"
+            return f"[{num:02d}] {nome}"
 
         def worker():
-            params_get = {
-                "action": "get",
-                "configid": "0",
-                "paramid": f"eParamID_XPT_Destination{posicao_destino}_Status",
-            }
-            
-            origem_anterior_str = self.tr("status_unknown")
-            try:
-                res_get = requests.get(url, params=params_get, headers=headers, cookies=cookies, timeout=2.5)
-                if res_get.status_code == 200:
-                    match = re.search(r'"value"\s*:\s*"(\d+)"', res_get.text)
-                    if match:
-                        orig_prev_num = int(match.group(1))
-                        
-                        # Ajustado para dicionários indexados de 1 a 64
-                        nome_prev = (
-                            self.origens_nomes.get(orig_prev_num)
-                            if isinstance(getattr(self, "origens_nomes", None), dict)
-                            else self.origens_nomes[orig_prev_num - 1]
-                            if hasattr(self, "origens_nomes") and 0 < orig_prev_num <= len(self.origens_nomes)
-                            else f"{self.tr('label_source')} {orig_prev_num:02d}"
-                        )
-                        origem_anterior_str = f"[{orig_prev_num:02d}] {nome_prev}"
-            except Exception as e:
-                msg_log = self.tr("log_status_check_failed").format(dest=posicao_destino, err=e)
-                logging.warning(msg_log)
+            resultado = cliente.comutar(posicao_destino, entrada_origem)
+            if resultado.sucesso:
+                chave_falha = None
+            elif resultado.falha_conexao:
+                chave_falha = "status_connection_error"
+            else:
+                chave_falha = "status_server_error"
+            safe_after(0, lambda: self._registrar_resultado(item_uuid, chave_falha))
 
-            params_set = {
-                "action": "set",
-                "configid": "0",
-                "paramid": f"eParamID_XPT_Destination{posicao_destino}_Status",
-                "value": str(entrada_origem),
-            }
+            if resultado.sucesso:
+                st_txt = self.tr("status_done_manual") if manual else self.tr("status_done_today")
+                safe_after(0, lambda: self.atualizar_status_tree(item_id, st_txt))
+                safe_after(0, self.atualizar_painel_monitoramento)
 
-            try:
-                response = requests.get(
-                    url,
-                    params=params_set,
-                    headers=headers,
-                    cookies=cookies,
-                    timeout=2.5,
+                logging.info(
+                    f"[{origem_acao}] KUMO -> {self.tr('label_destination')} [{posicao_destino:02d}] {nome_destino} | "
+                    f"{self.tr('log_previous_state')}: {descrever_origem(resultado.origem_anterior)} -> "
+                    f"{self.tr('log_new_state')}: [{entrada_origem:02d}] {nome_origem}"
                 )
+                if resultado.tentativas > 1:
+                    logging.warning(self.tr("log_switch_retried", n=resultado.tentativas))
 
-                if response.status_code == 200:
-                    st_txt = (
-                        self.tr("status_done_manual")
-                        if "MANUAL" in origem_acao.upper() or "FORC" in origem_acao.upper()
-                        else self.tr("status_done_today")
-                    )
-                    safe_after(0, lambda: self.atualizar_status_tree(item_id, st_txt))
-                    safe_after(0, self.atualizar_painel_monitoramento)
+                if tipo_agendamento in ("unico", "unica") and not manual:
+                    alvo = item_uuid or item_id
+                    safe_after(0, lambda: self.remover_agendamento(alvo))
+                return
 
-                    log_str = (
-                        f"[{origem_acao}] KUMO -> {self.tr('label_destination')} [{posicao_destino:02d}] {nome_destino} | "
-                        f"{self.tr('log_previous_state')}: {origem_anterior_str} -> {self.tr('log_new_state')}: [{entrada_origem:02d}] {nome_origem}"
-                    )
-                    logging.info(log_str)
-
-                    if tipo_agendamento == "unico":
-                        safe_after(0, lambda: self.remover_agendamento(item_id))
-                else:
-                    # ✅ TRADUZIDO: Usando chaves do locales.py
-                    err_msg = self.tr("err_http_switch").format(
-                        code=response.status_code, 
-                        dest=posicao_destino, 
-                        ip=self.ip_matriz
-                    )
-                    logging.error(err_msg)
-                    safe_after(0, lambda: self.atualizar_status_tree(item_id, self.tr("status_server_error")))
-                    safe_after(0, lambda: messagebox.showerror(self.tr("msg_matrix_failure"), err_msg))
-
-            except requests.exceptions.RequestException as req_err:
-                # ✅ TRADUZIDO: Usando chaves do locales.py
-                err_msg = self.tr("err_connection_switch").format(
-                    ip=self.ip_matriz, 
-                    err=req_err
-                )
-                logging.error(err_msg)
-                safe_after(0, lambda: self.atualizar_status_tree(item_id, self.tr("status_connection_error")))
+            if resultado.falha_conexao:
+                err_msg = self.tr("err_connection_switch", ip=self.ip_matriz)
+                logging.error(f"{err_msg} ({resultado.erro})")
                 safe_after(0, lambda: messagebox.showerror(
-                    self.tr("msg_connection_alert_title"), 
-                    f"{self.tr('msg_connection_alert_text')}: {self.ip_matriz}\n\n{self.tr('msg_check_cable')}"
+                    self.tr("msg_connection_alert_title"),
+                    f"{self.tr('msg_connection_alert_text', ip=self.ip_matriz)}\n\n{self.tr('msg_check_cable')}"
                 ))
+            else:
+                if resultado.status_http and resultado.status_http != 200:
+                    err_msg = self.tr("err_http_switch", code=resultado.status_http, dest=posicao_destino)
+                else:
+                    err_msg = self.tr(
+                        "err_switch_not_confirmed",
+                        dest=posicao_destino,
+                        src=entrada_origem,
+                        got=resultado.origem_confirmada,
+                    )
+                logging.error(err_msg)
+                safe_after(0, lambda: messagebox.showerror(self.tr("msg_matrix_failure"), err_msg))
 
         threading.Thread(target=worker, daemon=True).start()
         
@@ -2599,9 +2532,9 @@ if __name__ == "__main__":
     app.footer_label = tk.Label(
         app,
         text=app.tr("footer_engineering_team"),
-        font=("Helvetica", 10),
-        bg="#141414",
-        fg="#666666",
+        font=(tema.FONTE, 10),
+        bg=tema.FUNDO,
+        fg=tema.TEXTO_FRACO,
     )
     app.footer_label.pack(side="bottom", fill="x", pady=(0, 5))
 

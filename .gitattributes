@@ -1,0 +1,9 @@
+# Texto normalizado para LF no repositório
+* text=auto
+
+# Scripts do Windows precisam de CRLF
+*.bat text eol=crlf
+
+# Binários
+*.png binary
+*.ico binary
