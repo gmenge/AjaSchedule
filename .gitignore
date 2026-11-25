@@ -1,15 +1,26 @@
+# Build (PyInstaller)
 build/
 dist/
 *.spec
-Logs/
-node_modules/
-*.Log
-*.json
-
-# Dados locais e arquivos gerados
 *.exe
-*.log
-logs/
 
-# Testes
+# Dados locais gerados pela aplicação (podem conter IPs e rótulos reais)
+config.json
+agendamentos.json
+labels.json
+logs/
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
 .pytest_cache/
+.venv/
+venv/
+
+# Editores e sistema
+.vscode/
+.idea/
+.claude/
+Thumbs.db
+desktop.ini
