@@ -427,3 +427,16 @@ def test_falha_de_autenticacao_e_diferente_de_falha_de_conexao(app_compartilhado
     status = app.tree.item("s2", "values")[5]
     assert status == app.tr("status_auth_error").upper()
     app.senha_matriz = ""
+
+
+def test_rotulo_com_dois_pontos_e_chaves_sobrevive_ao_reinicio(ambiente):
+    app, _, _, _ = ambiente
+    original = app.destinos_nomes[5]
+    try:
+        app.destinos_nomes[5] = "PGM {0}: Estúdio A"
+        app.salvar_labels()
+        app.carregar_labels()  # antes: IndexError na inicialização
+        assert app.destinos_nomes[5] == "PGM {0}: Estúdio A"
+    finally:
+        app.destinos_nomes[5] = original
+        app.salvar_labels()

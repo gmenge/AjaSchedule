@@ -2,6 +2,13 @@
 
 ## Registro de correções
 
+### Versão 1.07 - revisão de segurança: 14/12/2026
+
+- **Crítico:** um rótulo de porta com `{}` antes de `:` (ex.: `PGM {0}: 1`) era salvo sem erro, mas na abertura seguinte derrubava o programa (IndexError ao carregar os rótulos), a cada inicialização, até o `labels.json` ser corrigido à mão. Agora só os rótulos padrão (`default_input_label:N`/`default_output_label:N`) são traduzidos; os personalizados ficam exatamente como foram digitados.
+- Rótulos com `:` eram cortados (`Estúdio A: Câmera 1` virava `Estúdio A`) e salvos assim.
+- Traduções: chave desconhecida não é mais interpretada como formato, e erros de formatação não derrubam a interface.
+- **Testado com:** `python -m pytest` (154 testes).
+
 ### Versão 1.06 - senha da matriz: 14/12/2026
 
 - **Novo:** suporte a KUMO com login habilitado. O AjaSchedule nunca teve campo de senha (nada foi removido); agora a senha pode ser informada no primeiro prompt e na aba Configurações.

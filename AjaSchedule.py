@@ -588,7 +588,7 @@ class AgendadorKumo64x64(tk.Tk):
         if kwargs:
             try:
                 return text.format(**kwargs)
-            except KeyError:
+            except (KeyError, ValueError, IndexError, AttributeError):
                 return text
         return text
 

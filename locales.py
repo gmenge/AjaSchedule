@@ -1,3 +1,5 @@
+import re
+
 LOCALES = {
     "pt_BR": {
         # Seleção IP Matriz
@@ -737,11 +739,13 @@ class I18n:
     @classmethod
     def t(cls, key: str, **kwargs) -> str:
         dict_lang = LOCALES.get(cls._lang, LOCALES["pt_BR"])
-        text = dict_lang.get(key, LOCALES["pt_BR"].get(key, key))
+        text = dict_lang.get(key, LOCALES["pt_BR"].get(key))
+        if text is None:
+            return key  # chave desconhecida: devolve como está, sem interpretar "{...}"
         if kwargs:
             try:
                 return text.format(**kwargs)
-            except (KeyError, ValueError):
+            except (KeyError, ValueError, IndexError, AttributeError):
                 return text
         return text
 
@@ -750,13 +754,18 @@ class I18n:
 _ = I18n.t
 
 
+_RE_ROTULO_PADRAO = re.compile(r"^(default_input_label|default_output_label):(\d{1,2})$")
+
+
 def obter_nome_porta(valor_config: str) -> str:
     """
-    Recebe a string salva no config.json (ex: 'default_input_label:1' ou 'Câmera Estúdio 1')
-    e devolve a tradução adequada ou o texto personalizado.
+    Recebe o rótulo salvo no labels.json: a chave de um rótulo padrão
+    (ex.: 'default_input_label:1', traduzida para o idioma atual) ou um nome
+    personalizado, devolvido exatamente como foi digitado (pode conter ':'
+    ou '{}', ex.: 'Estúdio A: Câmera 1').
     """
-    if valor_config and ":" in valor_config:
-        chave, num = valor_config.split(":", 1)
-        return _(chave, num=num)
-    
-    return valor_config
+    texto = str(valor_config or "")
+    m = _RE_ROTULO_PADRAO.match(texto)
+    if m:
+        return _(m.group(1), num=m.group(2))
+    return texto
