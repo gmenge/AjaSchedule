@@ -1,9 +1,8 @@
 # ==============================================================================
 # Autor: Gabriel Menge
-# Aplicação: AjaSchedule 1.04 - Control e Agendador AJA KUMO 64x64
+# Aplicação: AjaSchedule - Controle e Agendador AJA KUMO 64x64 (versão em config.py)
 # ==============================================================================
 
-import json
 import logging
 import os
 import queue
@@ -15,124 +14,182 @@ import tkinter as tk
 import uuid
 from datetime import datetime
 from tkinter import messagebox, ttk
-from locales import obter_nome_porta, _
-import requests
+
 from PIL import Image, ImageTk
 
+import persistencia
+import segredo
+import tema
+from componentes import HoverButton
+from config import DESTINOS_NOMES_DEFAULT, MATRIX_IP as KUMO_IP_DEFAULT, ORIGENS_NOMES_DEFAULT, VERSAO
 from kumo import (
     CODIGOS_DIAS,
     KumoClient,
     agendamento_deve_executar,
+    agendamentos_conflitantes,
+    diagnosticar_conexao,
+    evento_unico_expirado,
     normalizar_data,
     normalizar_dias,
+    validar_endereco,
 )
+from kumo import ErroAutenticacao
+from locales import I18n, LOCALES, obter_nome_porta
+from popups import SeletorCanalPopup, SeletorDiasPopup
 
-# Importa as estruturas de tradução e o gerenciador I18n
-from locales import I18n, LOCALES
-import tema
+# Arquivos de dados: sempre na pasta do programa (ver persistencia.py)
+ARQUIVO_CONFIG = persistencia.caminho_dados("config.json")
+JSON_AGENDAMENTOS_FILE = persistencia.caminho_dados("agendamentos.json")
+JSON_LABELS_FILE = persistencia.caminho_dados("labels.json")
+PASTA_LOGS = persistencia.caminho_dados("logs")
 
-# Configuração de diretório de logs
-PASTA_LOGS = "logs"
-if not os.path.exists(PASTA_LOGS):
-    os.makedirs(PASTA_LOGS)
+# A aba de Logs guarda só as últimas linhas (o arquivo de log guarda tudo):
+# sem limite, o widget cresce para sempre num app que fica aberto 24/7.
+MAX_LINHAS_LOG_TELA = 2000
 
-ARQUIVO_LOG = os.path.join(PASTA_LOGS, f"agendador_{datetime.now().strftime('%Y_%m')}.log")
 
-# Configuração base do Logging no arquivo e console
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-    handlers=[
-        logging.FileHandler(ARQUIVO_LOG, encoding="utf-8"),
-        logging.StreamHandler(sys.stdout)
-    ]
-)
+class ArquivoLogMensal(logging.FileHandler):
+    """Grava em logs/agendador_AAAA_MM.log e troca de arquivo na virada do mês."""
 
-logging.info("==================================================")
+    def __init__(self, pasta):
+        self.pasta = pasta
+        self.mes = datetime.now().strftime("%Y_%m")
+        os.makedirs(pasta, exist_ok=True)
+        super().__init__(self._caminho(), encoding="utf-8")
+
+    def _caminho(self):
+        return os.path.join(self.pasta, f"agendador_{self.mes}.log")
+
+    def emit(self, record):
+        mes = datetime.fromtimestamp(record.created).strftime("%Y_%m")
+        if mes != self.mes:
+            self.acquire()
+            try:
+                self.mes = mes
+                self.close()
+                self.baseFilename = os.path.abspath(self._caminho())
+                self.stream = None  # reaberto no próximo emit
+            finally:
+                self.release()
+        super().emit(record)
+
+
+def configurar_logging():
+    handlers = []
+    try:
+        handlers.append(ArquivoLogMensal(PASTA_LOGS))
+    except OSError as err:
+        print(f"Não foi possível abrir o arquivo de log em {PASTA_LOGS}: {err}", file=sys.stderr)
+    if sys.stdout is not None:  # no .exe --windowed não há console
+        handlers.append(logging.StreamHandler(sys.stdout))
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+        handlers=handlers,
+    )
+    logging.info("==================================================")
 
 
 class GuiLogHandler(logging.Handler):
     """
-    Handler customizado de Logging que captura TODAS as mensagens do sistema
-    e redireciona para o widget de texto na aba de Logs.
+    Envia as mensagens de log para a aba de Logs.
+    emit() é chamado também pelas threads de rede, que não podem tocar no
+    Tkinter: as mensagens vão para uma fila que a thread da interface esvazia.
     """
-    def __init__(self, text_widget):
+    def __init__(self):
         super().__init__()
-        self.text_widget = text_widget
+        self.fila = queue.Queue()
 
     def emit(self, record):
-        msg = self.format(record)
-        def append():
-            try:
-                self.text_widget.insert(tk.END, msg + "\n")
-                self.text_widget.see(tk.END)
-            except Exception:
-                pass
         try:
-            self.text_widget.after(0, append)
+            self.fila.put_nowait(self.format(record))
         except Exception:
-            pass
-
-
-# Importações dos módulos locais
-try:
-    from config import MAP_DIAS_INDEX
-except ImportError:
-    MAP_DIAS_INDEX = {
-        0: "Segunda-feira",
-        1: "Terça-feira",
-        2: "Quarta-feira",
-        3: "Quinta-feira",
-        4: "Sexta-feira",
-        5: "Sábado",
-        6: "Domingo",
-    }
-
-try:
-    from config import ORIGENS_NOMES_DEFAULT, DESTINOS_NOMES_DEFAULT
-except ImportError:
-    ORIGENS_NOMES_DEFAULT = {i+1: f"Origem {i+1:02d}" for i in range(64)}
-    DESTINOS_NOMES_DEFAULT = {i+1: f"Destino {i+1:02d}" for i in range(64)}
-
-try:
-    from config import KUMO_IP_DEFAULT
-except ImportError:
-    try:
-        from config import MATRIX_IP
-        KUMO_IP_DEFAULT = MATRIX_IP
-    except ImportError:
-        KUMO_IP_DEFAULT = "192.168.0.2"
-
-try:
-    from componentes import HoverButton
-except ImportError:
-    class HoverButton(tk.Button):
-        def __init__(self, master=None, bg_normal=None, bg_hover=None, fg_normal=None, fg_hover=None, **kw):
-            super().__init__(master, **kw)
-            self.bg_normal = bg_normal or self.cget("bg")
-            self.bg_hover = bg_hover or self.bg_normal
-            self.fg_normal = fg_normal or self.cget("fg")
-            self.fg_hover = fg_hover or self.fg_normal
-            self.configure(bg=self.bg_normal, fg=self.fg_normal, activebackground=self.bg_hover, activeforeground=self.fg_hover, bd=0)
-            self.bind("<Enter>", lambda e: self.configure(bg=self.bg_hover, fg=self.fg_hover))
-            self.bind("<Leave>", lambda e: self.configure(bg=self.bg_normal, fg=self.fg_normal))
-
-try:
-    from popups import SeletorCanalPopup, SeletorDiasPopup
-except ImportError:
-    pass
-
-JSON_AGENDAMENTOS_FILE = "agendamentos.json"
-JSON_LABELS_FILE = "labels.json"
+            self.handleError(record)
 
 
 def resource_path(relative_path):
-    try:
-        base_path = sys._MEIPASS
-    except Exception:
-        base_path = os.path.abspath(".")
+    """Arquivos empacotados junto ao programa (logo, ícone)."""
+    base_path = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base_path, relative_path)
+
+
+def ler_config():
+    try:
+        return persistencia.ler_json(ARQUIVO_CONFIG, {}, dict)
+    except persistencia.ArquivoCorrompido as err:
+        logging.error(f"config.json ilegível ({err.erro}); cópia preservada em {err.backup}")
+        return {}
+
+
+def salvar_config(**valores):
+    try:
+        persistencia.atualizar_config(ARQUIVO_CONFIG, **valores)
+        return True
+    except OSError as err:
+        logging.error(f"Falha ao salvar {ARQUIVO_CONFIG}: {err}")
+        return False
+
+
+def ler_senha_salva(config_data):
+    """Senha da matriz salva (protegida) no config.json; "" se não houver."""
+    senha = segredo.revelar(config_data.get("senha_matriz", ""))
+    if senha is None:
+        logging.error(I18n.t("log_password_unreadable"))
+        return ""
+    return senha
+
+
+def mensagem_diagnostico(codigo, ip, detalhe=""):
+    """
+    Texto e nível de log para o resultado de kumo.diagnosticar_conexao.
+    Autenticação e conexão têm mensagens próprias, para não se confundirem no log.
+    """
+    if codigo == "ok":
+        return logging.INFO, I18n.t("log_init_conn_success", ip=ip)
+    if codigo == ErroAutenticacao.SENHA_NECESSARIA:
+        return logging.ERROR, I18n.t("log_auth_required", ip=ip)
+    if codigo == ErroAutenticacao.SENHA_RECUSADA:
+        return logging.ERROR, I18n.t("log_auth_rejected", ip=ip)
+    if codigo == "timeout":
+        return logging.ERROR, I18n.t("log_init_conn_timeout", ip=ip)
+    if codigo == "sem_conexao":
+        return logging.ERROR, I18n.t("log_init_conn_failed", ip=ip, err=detalhe)
+    return logging.WARNING, I18n.t("log_init_conn_status", ip=ip, status=detalhe)
+
+
+def registrar_diagnostico(codigo, ip, detalhe=""):
+    nivel, texto = mensagem_diagnostico(codigo, ip, detalhe)
+    logging.log(nivel, texto)
+    return nivel, texto
+
+
+_mutex_instancia = None
+_mutex_instalador = None
+
+# Nome fixo consultado pelo instalador (AppMutex em instalador/AjaSchedule.iss)
+# para não substituir o .exe com o programa aberto.
+MUTEX_INSTALADOR = "AjaScheduleApp"
+
+
+def garantir_instancia_unica():
+    """
+    Impede duas cópias do agendador abertas ao mesmo tempo: cada uma
+    dispararia as mesmas comutações e sobrescreveria o agendamentos.json
+    da outra. Usa um mutex nomeado do Windows (liberado pelo sistema ao sair).
+    Retorna False se já houver outra instância.
+    """
+    global _mutex_instancia, _mutex_instalador
+    if sys.platform != "win32":
+        return True
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    _mutex_instalador = kernel32.CreateMutexW(None, False, MUTEX_INSTALADOR)
+    nome = "Local\\AjaSchedule-" + re.sub(r"[^A-Za-z0-9]", "_", persistencia.pasta_aplicacao())[-180:]
+    _mutex_instancia = kernel32.CreateMutexW(None, False, nome)
+    return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
 
 
 def sanitizar_tempo(valor):
@@ -167,58 +224,24 @@ def preparar_logo(img, altura=72, cor_texto_escuro=tema.TEXTO_SECUNDARIO):
     return img.resize((largura, altura), Image.LANCZOS)
 
 
-def aplicar_icone(janela, nome_icone="logo.ico"):
+def aplicar_icone(janela):
     """
-    Aplica o ícone na janela informada tratando o diretório dinâmico do PyInstaller.
+    Aplica o ícone na janela e o define como padrão das janelas filhas
+    (popups Toplevel), que de outro modo mostrariam o ícone do Tk.
     """
     try:
-        if hasattr(sys, "_MEIPASS"):
-            caminho_abs = os.path.join(sys._MEIPASS, nome_icone)
-        else:
-            caminho_abs = os.path.abspath(nome_icone)
-
-        if os.path.exists(caminho_abs):
-            janela.iconbitmap(caminho_abs)
+        caminho = resource_path("logo.ico")
+        if os.path.exists(caminho):
+            janela.iconbitmap(caminho)
+            janela.iconbitmap(default=caminho)
     except Exception as e:
         logging.warning(f"Não foi possível aplicar o ícone: {e}")
 
-def definir_icone_padrao_global(caminho_icone="logo.ico"):
-    """
-    Define o ícone padrão para TODAS as janelas (Tk e Toplevel) criadas no aplicativo.
-    """
-    try:
-        if hasattr(sys, '_MEIPASS'):
-            caminho_abs = os.path.join(sys._MEIPASS, caminho_icone)
-        else:
-            caminho_abs = os.path.abspath(caminho_icone)
 
-        if os.path.exists(caminho_abs):
-            # Cria uma janela oculta temporária só para aplicar a regra global
-            root_temp = tk.Tk()
-            root_temp.withdraw()  # Esconde a janela imediatamente
-
-            if caminho_abs.lower().endswith(".ico"):
-                # O parâmetro default=True faz TODAS as janelas herdarem o ícone
-                root_temp.iconbitmap(default=caminho_abs)
-            else:
-                img = ImageTk.PhotoImage(Image.open(caminho_abs))
-                root_temp.iconphoto(True, img)  # True = aplica globalmente
-
-            root_temp.destroy()  # Destrói a janela temporária
-    except Exception as e:
-        logging.warning(f"Não foi possível aplicar o ícone global: {e}")
-
-def obter_ou_perguntar_idioma(arquivo_config="config.json"):
-    config_data = {}
-
-    if os.path.exists(arquivo_config):
-        try:
-            with open(arquivo_config, "r", encoding="utf-8") as f:
-                config_data = json.load(f)
-                if "idioma" in config_data and config_data["idioma"] in LOCALES:
-                    return config_data["idioma"]
-        except Exception:
-            pass
+def obter_ou_perguntar_idioma():
+    idioma_salvo = ler_config().get("idioma")
+    if idioma_salvo in LOCALES:
+        return idioma_salvo
 
     root_lang = tk.Tk()
     root_lang.title("AjaSchedule - Language / Idioma")
@@ -256,12 +279,7 @@ def obter_ou_perguntar_idioma(arquivo_config="config.json"):
 
     def selecionar(lang):
         idioma_escolhido[0] = lang
-        config_data["idioma"] = lang
-        try:
-            with open(arquivo_config, "w", encoding="utf-8") as f:
-                json.dump(config_data, f, indent=4)
-        except Exception:
-            pass
+        salvar_config(idioma=lang)
         root_lang.destroy()
 
     HoverButton(
@@ -285,26 +303,20 @@ def obter_ou_perguntar_idioma(arquivo_config="config.json"):
     root_lang.mainloop()
     return idioma_escolhido[0]
 
-def obter_ou_perguntar_ip_matriz(arquivo_config="config.json"):
-    config_data = {}
-
-    if os.path.exists(arquivo_config):
-        try:
-            with open(arquivo_config, "r", encoding="utf-8") as f:
-                config_data = json.load(f)
-                # Verifica ambas as chaves para garantir compatibilidade
-                ip_salvo = config_data.get("ip_matriz") or config_data.get("ip")
-                if ip_salvo and str(ip_salvo).strip():
-                    return str(ip_salvo).strip()
-        except Exception as e:
-            logging.error(f"Erro ao ler arquivo de configuracao: {e}")
+def obter_ou_perguntar_ip_matriz():
+    """Endereço e senha da matriz. Pergunta (e testa) só na primeira execução."""
+    config_data = ler_config()
+    # Aceita as duas chaves para manter compatibilidade com versões antigas
+    ip_salvo = str(config_data.get("ip_matriz") or config_data.get("ip") or "").strip()
+    if ip_salvo:
+        return ip_salvo, ler_senha_salva(config_data)
 
     ip_padrao = KUMO_IP_DEFAULT
-    ip_escolhido = [ip_padrao]
+    escolhido = [ip_padrao, ""]
+    largura, altura = 470, 330
 
     root_ip = tk.Tk()
     root_ip.title(I18n.t("ip_title"))
-    root_ip.geometry("450x190")
     root_ip.configure(bg=tema.CAMPO)
     root_ip.resizable(False, False)
 
@@ -315,123 +327,149 @@ def obter_ou_perguntar_ip_matriz(arquivo_config="config.json"):
     root_ip.focus_force()
 
     root_ip.update_idletasks()
-    largura, altura = 450, 190
     pos_x = (root_ip.winfo_screenwidth() // 2) - (largura // 2)
     pos_y = (root_ip.winfo_screenheight() // 2) - (altura // 2)
     root_ip.geometry(f"{largura}x{altura}+{pos_x}+{pos_y}")
-
     root_ip.protocol("WM_DELETE_WINDOW", root_ip.destroy)
 
-    lbl_instrucao = tk.Label(
-        root_ip, 
-        text=I18n.t("ip_instruction"), 
-        fg=tema.DESTAQUE, 
-        bg=tema.CAMPO, 
-        font=(tema.FONTE, 11, "bold"),
-        pady=15
-    )
-    lbl_instrucao.pack()
+    def campo(**extra):
+        return tk.Entry(
+            root_ip,
+            font=(tema.FONTE, 11),
+            bg=tema.PAINEL,
+            fg=tema.DESTAQUE,
+            insertbackground=tema.TEXTO,
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=tema.BORDA,
+            justify="center",
+            width=28,
+            **extra,
+        )
 
-    entry_ip = tk.Entry(
-        root_ip, 
-        font=("Segoe UI", 11), 
-        bg=tema.PAINEL,
-        fg=tema.DESTAQUE,
-        insertbackground=tema.TEXTO,
-        bd=0,
-        highlightthickness=1,
-        highlightbackground=tema.BORDA,
-        justify="center", 
-        width=25
-    )
+    tk.Label(
+        root_ip, text=I18n.t("ip_instruction"), fg=tema.DESTAQUE, bg=tema.CAMPO,
+        font=(tema.FONTE, 11, "bold"),
+    ).pack(pady=(15, 5))
+    entry_ip = campo()
     entry_ip.insert(0, ip_padrao)
-    entry_ip.pack(pady=5)
+    entry_ip.pack(pady=(0, 10))
+
+    tk.Label(
+        root_ip, text=I18n.t("ip_password_label"), fg=tema.TEXTO_SECUNDARIO, bg=tema.CAMPO,
+        font=(tema.FONTE, 10),
+    ).pack(pady=(5, 5))
+    entry_senha = campo(show="•")
+    entry_senha.pack()
+
+    lbl_status = tk.Label(root_ip, text="", fg=tema.TEXTO_SECUNDARIO, bg=tema.CAMPO,
+                          font=(tema.FONTE, 9, "italic"), wraplength=largura - 40)
+    lbl_status.pack(pady=(8, 0))
+
     entry_ip.focus_set()
     entry_ip.select_range(0, tk.END)
 
     def salvar_ip():
-        valor = entry_ip.get().strip()
+        valor = validar_endereco(entry_ip.get() or ip_padrao)
         if not valor:
-            valor = ip_padrao
+            messagebox.showerror(
+                I18n.t("msg_invalid_ip_title"), I18n.t("msg_invalid_ip_text"), parent=root_ip
+            )
+            entry_ip.focus_set()
+            entry_ip.select_range(0, tk.END)
+            return
+        senha = entry_senha.get()
 
-        ip_escolhido[0] = valor
-        config_data["ip_matriz"] = valor
+        # Testa antes de salvar: diferencia senha errada de matriz inacessível
+        lbl_status.config(text=I18n.t("settings_conn_testing"), fg=tema.TEXTO_SECUNDARIO)
+        root_ip.config(cursor="watch")
+        root_ip.update()
+        logging.info(I18n.t("log_init_testing_conn", ip=valor))
+        codigo, detalhe = diagnosticar_conexao(valor, senha)
+        root_ip.config(cursor="")
+        nivel, texto = registrar_diagnostico(codigo, valor, detalhe)
+        lbl_status.config(text=texto, fg=tema.SUCESSO if codigo == "ok" else tema.ERRO)
 
-        try:
-            with open(arquivo_config, "w", encoding="utf-8") as f:
-                json.dump(config_data, f, indent=4)
-        except Exception as e:
-            logging.error(f"Erro ao salvar IP: {e}")
+        if codigo != "ok" and not messagebox.askyesno(
+            I18n.t("msg_check_title"),
+            I18n.t("msg_check_save_anyway", problema=texto),
+            icon="warning",
+            parent=root_ip,
+        ):
+            return
 
+        escolhido[:] = [valor, senha]
+        salvar_config(ip_matriz=valor, senha_matriz=segredo.proteger(senha))
         root_ip.destroy()
 
-    btn_confirmar = HoverButton(
-        root_ip, 
-        text=I18n.t("btn_save_continue"), 
-        command=salvar_ip, 
-        bg_normal=tema.PAINEL, 
+    HoverButton(
+        root_ip,
+        text=I18n.t("btn_save_continue"),
+        command=salvar_ip,
+        bg_normal=tema.PAINEL,
         bg_hover=tema.HOVER,
-        fg_normal=tema.TEXTO, 
+        fg_normal=tema.TEXTO,
         fg_hover=tema.DESTAQUE,
-        font=(tema.FONTE, 9, "bold"), 
-        padx=12, 
-        pady=6
-    )
-    btn_confirmar.pack(pady=12)
+        font=(tema.FONTE, 9, "bold"),
+        padx=12,
+        pady=6,
+    ).pack(side="bottom", pady=14)
 
     root_ip.bind("<Return>", lambda event: salvar_ip())
     root_ip.mainloop()
 
-    return ip_escolhido[0]
+    return escolhido[0], escolhido[1]
+
 
 class AgendadorKumo64x64(tk.Tk):
 
-    def __init__(self, idioma_atual="en_US", ip_matriz=None):
+    def __init__(self, idioma_atual="en_US", ip_matriz=None, senha_matriz=""):
         super().__init__()
 
-        self.id_agendamento_em_edicao = None
-        self.arquivo_config = "config.json"
+        # UUID (e não o ID visual, que muda ao remover/reordenar) do item em edição
+        self.uuid_em_edicao = None
+        self.arquivo_config = ARQUIVO_CONFIG
 
         # Define o idioma ativo recebido da inicialização
         self.idioma_atual = idioma_atual
 
         # Define o título traduzido
-        self.title(self.tr("app_title"))
+        self.title(f"{self.tr('app_title')} - AjaSchedule {VERSAO}")
 
+        aplicar_icone(self)
+        # geometry antes de "zoomed": depois, desfaria a janela maximizada
+        self.geometry("1350x800")
+        self.minsize(1024, 680)
         try:
             self.state("zoomed")
         except Exception:
             pass
-
-        self.definir_icone_janela()
-        self.geometry("1350x800")
-        self.minsize(1024, 680)
         self.configure(bg=tema.FUNDO)
+
+        # Threads de rede nunca tocam no Tkinter: enfileiram callbacks que a
+        # thread principal executa em _processar_fila_ui.
+        self._fila_ui = queue.Queue()
+        self._avisos_inicio = []  # mostrados depois que a janela abre
 
         # Define o IP recebido da inicialização (se não vier nenhum, usa o padrão)
         self.ip_matriz = ip_matriz if ip_matriz else KUMO_IP_DEFAULT
+        self.senha_matriz = senha_matriz or ""
 
-        # Dispara a checagem de conexão com o IP configurado
-        self.testar_conexao_inicial()
 
         self.config_frequencia = {"tipo": "recorrente", "dias": list(CODIGOS_DIAS)}
 
-        self.origens_nomes = []
-        self.destinos_nomes = []
+        self.origens_nomes = {}
+        self.destinos_nomes = {}
         self.carregar_labels()
-
-        self.atualizar_listas_combobox()
 
         self.destino_selecionado = None
         self.origem_selecionada = None
         self.hora_selecionada = "00"
         self.minuto_selecionado = "00"
 
-        self.horas_opcoes = [f"{i:02d} Horas" for i in range(24)]
-        self.minutos_opcoes = [f"{i:02d} Minutos" for i in range(60)]
-
         self.agendamentos = []
         self.agendador_ativo = True
+        self._dia_exibido = datetime.now().strftime("%Y-%m-%d")
 
         self.img_logo = None
         self.carregar_logo()
@@ -451,6 +489,16 @@ class AgendadorKumo64x64(tk.Tk):
 
         self.navbar = tk.Frame(self, bg=tema.CAMPO, height=45)
         self.navbar.pack(fill="x", side="top")
+
+        # Rodapé empacotado antes do conteúdo (expand) para nunca ser cortado
+        self.footer_label = tk.Label(
+            self,
+            text=self.tr("footer_engineering_team"),
+            font=(tema.FONTE, 10),
+            bg=tema.FUNDO,
+            fg=tema.TEXTO_FRACO,
+        )
+        self.footer_label.pack(side="bottom", fill="x", pady=(0, 5))
 
         self.botoes_nav = {}
         self.abas_frames = {}
@@ -517,6 +565,9 @@ class AgendadorKumo64x64(tk.Tk):
         # 3. Chama explicitamente a função exata de atualizar e desenhar a tabela
         self.atualizar_tabela_e_agendamentos()
 
+        # Checagem de conexão depois da aba de Logs existir, para aparecer nela
+        self.testar_conexao_inicial()
+
         # 4. Ativa a aba inicial
         self.aba_ativa = None
         self.trocar_aba("agendar")
@@ -524,14 +575,11 @@ class AgendadorKumo64x64(tk.Tk):
         # O agendador roda na thread da interface (via after) para não disputar
         # self.agendamentos com a UI; só o envio HTTP vai para uma thread separada.
         self.after(500, self.loop_agendador)
-
-        # Threads de rede nunca tocam no Tkinter: enfileiram callbacks que a
-        # thread principal executa aqui.
-        self._fila_ui = queue.Queue()
         self.after(100, self._processar_fila_ui)
         logging.info(self.tr("log_initialized"))
 
-        aplicar_icone(self)
+        for titulo, texto in self._avisos_inicio:
+            self.after(300, lambda t=titulo, m=texto: messagebox.showwarning(t, m, parent=self))
 
     def tr(self, key, **kwargs):
         """Busca e traduz a chave com base no idioma ativo."""
@@ -545,37 +593,34 @@ class AgendadorKumo64x64(tk.Tk):
         return text
 
     def testar_conexao_inicial(self):
-        """Verifica a conectividade com a matriz KUMO durante o startup do app."""
+        """
+        Testa a matriz em segundo plano e registra no log se deu certo, se a
+        falha foi de AUTENTICAÇÃO (senha) ou de CONEXÃO (rede/endereço).
+        """
+        ip, senha = self.ip_matriz, self.senha_matriz
+        if getattr(self, "lbl_status_conexao", None):
+            self.lbl_status_conexao.config(text=self.tr("settings_conn_testing"), fg=tema.TEXTO_SECUNDARIO)
 
         def worker():
-            url = f"http://{self.ip_matriz}/config"
-            headers = {
-                "Accept": "*/*",
-                "User-Agent": "Mozilla/5.0",
-                "X-Requested-With": "XMLHttpRequest",
-            }
-            params = {
-                "action": "get",
-                "configid": "0",
-                "paramid": "eParamID_SysName",
-            }
-            try:
-                logging.info(self.tr("log_init_testing_conn", ip=self.ip_matriz))
-                res = requests.get(
-                    url, params=params, headers=headers, timeout=3.0
-                )
-                if res.status_code == 200:
-                    logging.info(self.tr("log_init_conn_success", ip=self.ip_matriz))
-                else:
-                    logging.warning(
-                        self.tr("log_init_conn_status", ip=self.ip_matriz, status=res.status_code)
-                    )
-            except requests.exceptions.ConnectTimeout:
-                logging.error(self.tr("log_init_conn_timeout", ip=self.ip_matriz))
-            except requests.exceptions.RequestException as err:
-                logging.error(self.tr("log_init_conn_failed", ip=self.ip_matriz, err=err))
+            logging.info(self.tr("log_init_testing_conn", ip=ip))
+            codigo, detalhe = diagnosticar_conexao(ip, senha)
+            registrar_diagnostico(codigo, ip, detalhe)
+            self._fila_ui.put(lambda: self._mostrar_status_conexao(codigo, detalhe))
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _mostrar_status_conexao(self, codigo, detalhe=""):
+        if not getattr(self, "lbl_status_conexao", None):
+            return
+        if codigo == "ok":
+            texto, cor = self.tr("settings_conn_ok"), tema.SUCESSO
+        elif codigo in (ErroAutenticacao.SENHA_NECESSARIA, ErroAutenticacao.SENHA_RECUSADA):
+            texto, cor = self.tr("settings_conn_auth"), tema.ERRO
+        elif codigo == "http":
+            texto, cor = self.tr("settings_conn_http", status=detalhe), tema.ALERTA
+        else:
+            texto, cor = self.tr("settings_conn_fail"), tema.ERRO
+        self.lbl_status_conexao.config(text=texto, fg=cor)
 
     def criar_aba_configuracoes(self):
         """Cria e configura o painel de configurações na aba correspondente."""
@@ -615,7 +660,32 @@ class AgendadorKumo64x64(tk.Tk):
             width=20,
         )
         self.entry_ip.pack(side="left", padx=(0, 15))
-        self.entry_ip.insert(0, getattr(self, "ip_matriz", KUMO_IP_DEFAULT))
+        self.entry_ip.insert(0, self.ip_matriz)
+        self.entry_ip.bind("<Return>", lambda e: self.salvar_configuracao_ip())
+
+        tk.Label(
+            frame_ip,
+            text=self.tr("settings_password_label"),
+            font=(tema.FONTE, 11, "bold"),
+            fg=tema.TEXTO,
+            bg=tema.PAINEL,
+        ).pack(side="left", padx=(0, 10))
+
+        self.entry_senha = tk.Entry(
+            frame_ip,
+            font=(tema.FONTE, 12),
+            bg=tema.CAMPO,
+            fg=tema.SUCESSO,
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=tema.BORDA,
+            insertbackground=tema.TEXTO,
+            width=16,
+            show="•",
+        )
+        self.entry_senha.pack(side="left", padx=(0, 15))
+        self.entry_senha.insert(0, self.senha_matriz)
+        self.entry_senha.bind("<Return>", lambda e: self.salvar_configuracao_ip())
 
         btn_salvar_ip = HoverButton(
             frame_ip,
@@ -633,12 +703,43 @@ class AgendadorKumo64x64(tk.Tk):
 
         self.lbl_status_ip = tk.Label(
             frame_ip,
-            text=f"{self.tr('settings_ip_in_use')} {getattr(self, 'ip_matriz', KUMO_IP_DEFAULT)}",
+            text=f"{self.tr('settings_ip_in_use')} {self.ip_matriz}",
             font=(tema.FONTE, 10, "italic"),
             fg=tema.TEXTO_SECUNDARIO,
             bg=tema.PAINEL,
         )
         self.lbl_status_ip.pack(side="right", padx=10)
+
+        self.lbl_status_conexao = tk.Label(
+            frame_ip, text="", font=(tema.FONTE, 10, "bold"), fg=tema.TEXTO_SECUNDARIO, bg=tema.PAINEL,
+        )
+        self.lbl_status_conexao.pack(side="right", padx=10)
+
+        # --- IDIOMA (aplicado na próxima abertura) ---
+        frame_idioma = tk.Frame(frame_config, bg=tema.PAINEL, padx=15, pady=10)
+        frame_idioma.pack(fill="x", pady=(0, 15))
+        tk.Label(
+            frame_idioma,
+            text=self.tr("settings_language_label"),
+            font=(tema.FONTE, 11, "bold"),
+            fg=tema.TEXTO,
+            bg=tema.PAINEL,
+        ).pack(side="left", padx=(0, 10))
+
+        for codigo, nome in (("pt_BR", "Português"), ("en_US", "English"), ("es_ES", "Español")):
+            ativo = codigo == self.idioma_atual
+            HoverButton(
+                frame_idioma,
+                text=nome,
+                bg_normal=tema.DESTAQUE if ativo else tema.CAMPO,
+                bg_hover=tema.DESTAQUE_HOVER if ativo else tema.HOVER,
+                fg_normal=tema.TEXTO_SOBRE_DESTAQUE if ativo else tema.TEXTO,
+                fg_hover=tema.TEXTO_SOBRE_DESTAQUE if ativo else tema.DESTAQUE,
+                font=(tema.FONTE, 10, "bold"),
+                padx=10,
+                pady=3,
+                command=lambda c=codigo: self.alterar_idioma(c),
+            ).pack(side="left", padx=3)
 
         # --- SEÇÃO 2: RÓTULOS DAS PORTAS (64 ENTRADAS E 64 SAÍDAS) ---
         frame_listas = tk.Frame(frame_config, bg=tema.FUNDO)
@@ -679,71 +780,43 @@ class AgendadorKumo64x64(tk.Tk):
 
 
     def carregar_labels(self):
-        origens_raw = None
-        destinos_raw = None
+        dados = {}
+        try:
+            dados = persistencia.ler_json(JSON_LABELS_FILE, {}, dict)
+        except persistencia.ArquivoCorrompido as err:
+            logging.error(f"Falha ao carregar rótulos ({err.erro}); cópia preservada em {err.backup}")
 
-        if os.path.exists(JSON_LABELS_FILE):
-            try:
-                with open(JSON_LABELS_FILE, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    origens_raw = data.get("origens")
-                    destinos_raw = data.get("destinos")
-            except Exception as e:
-                logging.error(f"Falha ao carregar rótulos do arquivo: {e}")
+        def normalizar(bruto, padrao):
+            # Aceita dicionário {"1": "nome"} ou lista ["nome1", "nome2", ...]
+            if isinstance(bruto, list):
+                bruto = {i: nome for i, nome in enumerate(bruto, start=1)}
+            if not isinstance(bruto, dict):
+                bruto = {}
+            nomes = {}
+            for i in range(1, 65):
+                nome = bruto.get(str(i)) or bruto.get(i) or padrao[i]
+                nomes[i] = obter_nome_porta(str(nome).strip()) or obter_nome_porta(padrao[i])
+            return nomes
 
-        if origens_raw is None:
-            origens_raw = ORIGENS_NOMES_DEFAULT
-        if destinos_raw is None:
-            destinos_raw = DESTINOS_NOMES_DEFAULT
-
-        # Normaliza e traduz dinamicamente as 64 portas de Entrada (Origens)
-        self.origens_nomes = {}
-        for i in range(1, 65):
-            nome_raw = origens_raw.get(i) or origens_raw.get(str(i), f"default_input_label:{i}")
-            self.origens_nomes[i] = obter_nome_porta(str(nome_raw))
-
-        # Normaliza e traduz dinamicamente as 64 portas de Saída (Destinos)
-        self.destinos_nomes = {}
-        for i in range(1, 65):
-            nome_raw = destinos_raw.get(i) or destinos_raw.get(str(i), f"default_output_label:{i}")
-            self.destinos_nomes[i] = obter_nome_porta(str(nome_raw))
+        self.origens_nomes = normalizar(dados.get("origens"), ORIGENS_NOMES_DEFAULT)
+        self.destinos_nomes = normalizar(dados.get("destinos"), DESTINOS_NOMES_DEFAULT)
 
     def salvar_labels(self):
-        try:
-            data = {
-                "origens": self.origens_nomes,
-                "destinos": self.destinos_nomes,
+        def para_disco(nomes, padrao):
+            # Rótulo não editado é salvo como chave de tradução, para
+            # acompanhar o idioma se ele for trocado depois.
+            return {
+                str(i): padrao[i] if nome == obter_nome_porta(padrao[i]) else nome
+                for i, nome in nomes.items()
             }
-            with open(JSON_LABELS_FILE, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=4)
-        except Exception as e:
+
+        try:
+            persistencia.salvar_json(JSON_LABELS_FILE, {
+                "origens": para_disco(self.origens_nomes, ORIGENS_NOMES_DEFAULT),
+                "destinos": para_disco(self.destinos_nomes, DESTINOS_NOMES_DEFAULT),
+            })
+        except OSError as e:
             logging.error(f"Falha ao salvar rótulos no disco: {e}")
-
-    def _normalizar_64_portas(self, fonte_dados, prefixo_padrao):
-        lista_resultado = []
-        for i in range(64):
-            num_porta = i + 1
-            nome = None
-
-            if isinstance(fonte_dados, dict):
-                nome = fonte_dados.get(
-                    num_porta, fonte_dados.get(str(num_porta))
-                )
-            elif isinstance(fonte_dados, (list, tuple)):
-                if i < len(fonte_dados):
-                    nome = fonte_dados[i]
-
-            if nome is not None:
-                nome = str(nome).strip()
-                if nome.startswith("[") and "]" in nome:
-                    nome = nome.split("]", 1)[1].strip()
-
-            if not nome:
-                nome = f"{prefixo_padrao} {num_porta:02d}"
-
-            lista_resultado.append(nome)
-
-        return lista_resultado
 
     def trocar_aba(self, chave_aba):
         if self.aba_ativa == chave_aba:
@@ -767,22 +840,6 @@ class AgendadorKumo64x64(tk.Tk):
         if key != self.aba_ativa:
             btn.configure(fg=tema.TEXTO if entrada else tema.TEXTO_SECUNDARIO)
 
-    def atualizar_listas_combobox(self):
-        self.origens_combo = [
-            f"[{i+1:02d}] {nome}" for i, nome in enumerate(self.origens_nomes)
-        ]
-        self.destinos_combo = [
-            f"[{i+1:02d}] {nome}" for i, nome in enumerate(self.destinos_nomes)
-        ]
-
-    def definir_icone_janela(self):
-        try:
-            caminho_ico = resource_path("logo.ico")
-            if os.path.exists(caminho_ico):
-                self.iconbitmap(caminho_ico)
-        except Exception as e:
-            logging.warning(f"Não foi possível carregar o ícone da janela: {e}")
-
     def carregar_logo(self):
         caminho_logo = resource_path("logo.png")
         if os.path.exists(caminho_logo):
@@ -793,42 +850,54 @@ class AgendadorKumo64x64(tk.Tk):
                 self.img_logo = None
 
     def carregar_agendamentos(self):
-        if os.path.exists("agendamentos.json"):
+        try:
+            dados = persistencia.ler_json(JSON_AGENDAMENTOS_FILE, [], list)
+        except persistencia.ArquivoCorrompido as err:
+            # Não começa com a lista vazia em silêncio: o próximo save apagaria
+            # tudo. O arquivo original fica preservado com outro nome.
+            logging.error(f"agendamentos.json ilegível ({err.erro}); cópia preservada em {err.backup}")
+            self._avisos_inicio.append((
+                self.tr("msg_schedules_corrupted_title"),
+                self.tr("msg_schedules_corrupted_text", backup=err.backup or "-"),
+            ))
+            dados = []
+
+        self.agendamentos = []
+        houve_alteracao = False
+        for item in dados:
             try:
-                with open("agendamentos.json", "r", encoding="utf-8") as f:
-                    self.agendamentos = json.load(f)
+                item["destino_num"] = int(item["destino_num"])
+                item["origem_num"] = int(item["origem_num"])
+                if not (1 <= item["destino_num"] <= 64 and 1 <= item["origem_num"] <= 64):
+                    raise ValueError("porta fora de 1..64")
+                str(item["horario"])
+            except (KeyError, TypeError, ValueError) as err:
+                logging.error(f"Agendamento inválido ignorado ({err}): {item!r}")
+                houve_alteracao = True
+                continue
+            if not item.get("uuid"):
+                item["uuid"] = str(uuid.uuid4())
+                houve_alteracao = True
+            item.setdefault("destino_nome", "")
+            item.setdefault("origem_nome", "")
+            item.setdefault("frequencia", "")
+            self.agendamentos.append(item)
 
-                houve_alteracao = False
+        # IDs visuais em sequência (1, 2, 3...)
+        for idx, item in enumerate(self.agendamentos, start=1):
+            if item.get("id") != idx:
+                item["id"] = idx
+                houve_alteracao = True
 
-                # Garante que todo registro tenha um UUID interno único
-                for item in self.agendamentos:
-                    if "uuid" not in item:
-                        item["uuid"] = str(uuid.uuid4())
-                        houve_alteracao = True
-
-                # Reorganiza os IDs numéricos visuais em sequência (1, 2, 3...)
-                for idx, item in enumerate(self.agendamentos, start=1):
-                    if item.get("id") != idx:
-                        item["id"] = idx
-                        houve_alteracao = True
-
-                if houve_alteracao:
-                    self.salvar_agendamentos()
-
-            except Exception as e:
-                logging.error(
-                    f"Erro ao carregar o arquivo agendamentos.json: {e}"
-                )
-                self.agendamentos = []
-        else:
-            self.agendamentos = []
+        if houve_alteracao:
+            self.salvar_agendamentos()
 
     def salvar_agendamentos(self):
         try:
-            with open(JSON_AGENDAMENTOS_FILE, "w", encoding="utf-8") as f:
-                json.dump(self.agendamentos, f, ensure_ascii=False, indent=4)
-        except Exception as e:
+            persistencia.salvar_json(JSON_AGENDAMENTOS_FILE, self.agendamentos)
+        except OSError as e:
             logging.error(f"Falha ao salvar agendamentos no disco: {e}")
+            messagebox.showerror(self.tr("error"), f"{self.tr('msg_schedules_save_failed')}\n{e}", parent=self)
 
     def definir_horario_atual(self):
         agora = time.localtime()
@@ -857,7 +926,7 @@ class AgendadorKumo64x64(tk.Tk):
         self.hora_selecionada = "00"
         self.minuto_selecionado = "00"
         self.config_frequencia = {"tipo": "recorrente", "dias": list(CODIGOS_DIAS)}
-        self.id_agendamento_em_edicao = None
+        self.uuid_em_edicao = None
         self.btn_add.config(text=self.tr("btn_add_schedule_action"))
         self.redefinir_campos_interface()
 
@@ -1157,14 +1226,12 @@ class AgendadorKumo64x64(tk.Tk):
             )
             return
 
-        item_values = self.tree.item(selected_items[0], "values")
-        item_id = int(item_values[0])
-
-        agendamento = next((a for a in self.agendamentos if a["id"] == item_id), None)
+        # O iid da linha é o UUID do agendamento (estável; o ID visual muda)
+        agendamento = self._buscar_por_uuid(selected_items[0])
         if not agendamento:
             return
 
-        self.id_agendamento_em_edicao = item_id
+        self.uuid_em_edicao = agendamento["uuid"]
 
         self.destino_selecionado = f"[{agendamento['destino_num']:02d}] {agendamento['destino_nome']}"
         self.origem_selecionada = f"[{agendamento['origem_num']:02d}] {agendamento['origem_nome']}"
@@ -1189,6 +1256,13 @@ class AgendadorKumo64x64(tk.Tk):
 
         self.after(150, self.abrir_seletor_destino)
 
+    def _buscar_por_uuid(self, item_uuid):
+        return next((a for a in self.agendamentos if a.get("uuid") == item_uuid), None)
+
+    @staticmethod
+    def _lista_portas(nomes):
+        return [f"[{porta:02d}] {nome}" for porta, nome in sorted(nomes.items())]
+
     def abrir_seletor_destino(self):
         def callback_confirmar(valor):
             if valor is not None:
@@ -1198,22 +1272,10 @@ class AgendadorKumo64x64(tk.Tk):
         def callback_cancelar():
             self.resetar_formulario()
 
-        # ✅ Monta dinamicamente a lista com os labels atualizados (compatível com Dicionário e Lista)
-        if isinstance(getattr(self, "destinos_nomes", None), dict):
-            destinos_atualizados = [
-                f"[{port:02d}] {nome}"
-                for port, nome in sorted(self.destinos_nomes.items())
-            ]
-        else:
-            destinos_atualizados = [
-                f"[{i+1:02d}] {nome}"
-                for i, nome in enumerate(self.destinos_nomes)
-            ]
-
         SeletorCanalPopup(
             self,
             "destino",
-            destinos_atualizados,  # ✅ Passa a lista viva e atualizada
+            self._lista_portas(self.destinos_nomes),
             callback_confirmar,
             callback_cancelar=callback_cancelar,
             valor_inicial=self.destino_selecionado
@@ -1228,22 +1290,10 @@ class AgendadorKumo64x64(tk.Tk):
         def callback_cancelar():
             self.resetar_formulario()
 
-        # ✅ Monta dinamicamente a lista com os labels atualizados (compatível com Dicionário e Lista)
-        if isinstance(getattr(self, "origens_nomes", None), dict):
-            origens_atualizadas = [
-                f"[{port:02d}] {nome}"
-                for port, nome in sorted(self.origens_nomes.items())
-            ]
-        else:
-            origens_atualizadas = [
-                f"[{i+1:02d}] {nome}"
-                for i, nome in enumerate(self.origens_nomes)
-            ]
-
         SeletorCanalPopup(
             self,
             "origem",
-            origens_atualizadas,  # ✅ Passa a lista viva e atualizada
+            self._lista_portas(self.origens_nomes),
             callback_confirmar,
             callback_cancelar=callback_cancelar,
             valor_inicial=self.origem_selecionada
@@ -1258,7 +1308,7 @@ class AgendadorKumo64x64(tk.Tk):
         def callback_cancelar():
             self.resetar_formulario()
 
-        if getattr(self, "id_agendamento_em_edicao", None) is None:
+        if self.uuid_em_edicao is None:
             if not getattr(self, "config_frequencia", None) or not self.config_frequencia.get("dias"):
                 self.config_frequencia = {
                     "tipo": "recorrente",
@@ -1405,6 +1455,14 @@ class AgendadorKumo64x64(tk.Tk):
                 )
                 return
 
+            # Item em edição removido nesse meio-tempo (ex.: evento único executado)
+            if self.uuid_em_edicao is not None and not self._buscar_por_uuid(self.uuid_em_edicao):
+                messagebox.showwarning(
+                    self.tr("msg_select_item_title"), self.tr("msg_schedule_not_found")
+                )
+                self.resetar_formulario()
+                return
+
             # 3. Extração dos índices numéricos de Destino e Origem
             m_dest = re.search(r"\[(\d+)\]", str(self.destino_selecionado))
             m_orig = re.search(r"\[(\d+)\]", str(self.origem_selecionada))
@@ -1436,6 +1494,14 @@ class AgendadorKumo64x64(tk.Tk):
                     )
                     return
                 data_unica = data_normalizada
+                # Data/horário já passados: seria salvo mas nunca dispararia
+                if evento_unico_expirado(data_unica, horario):
+                    a, m, d = data_unica.split("-")
+                    messagebox.showwarning(
+                        self.tr("msg_select_item_title"),
+                        self.tr("msg_date_in_past", data=f"{d}/{m}/{a}", hora=horario[:5]),
+                    )
+                    return
             elif not normalizar_dias(dias_lista):
                 messagebox.showwarning(
                     self.tr("msg_select_item_title"),
@@ -1443,11 +1509,30 @@ class AgendadorKumo64x64(tk.Tk):
                 )
                 return
 
+            # Mesmo destino, mesmo horário, dia em comum: provável engano
+            conflitos = agendamentos_conflitantes(
+                {"destino_num": dest_num, "horario": horario, "tipo": tipo_agendamento,
+                 "dias_lista": dias_lista, "data_unica": data_unica},
+                self.agendamentos,
+                ignorar_uuid=self.uuid_em_edicao,
+            )
+            if conflitos:
+                lista = "\n".join(
+                    f"• ID {c['id']}: {c['horario'][:5]} -> [{c['origem_num']:02d}] {c.get('origem_nome', '')}"
+                    for c in conflitos
+                )
+                if not messagebox.askyesno(
+                    self.tr("msg_conflict_title"),
+                    self.tr("msg_conflict_text", dest=f"[{dest_num:02d}] {dest_nome}", lista=lista),
+                    icon="warning",
+                ):
+                    return
+
             str_time_at = self.tr("log_time_at")
 
             # 5. Fluxo de Edição ou Criação
-            if getattr(self, "id_agendamento_em_edicao", None) is not None:
-                item = next((a for a in self.agendamentos if a["id"] == self.id_agendamento_em_edicao), None)
+            if self.uuid_em_edicao is not None:
+                item = self._buscar_por_uuid(self.uuid_em_edicao)
                 if item:
                     # Dados anteriores
                     ant_dest = f"[{item['destino_num']:02d}] {item['destino_nome']}"
@@ -1477,7 +1562,6 @@ class AgendadorKumo64x64(tk.Tk):
                         "data_unica": data_unica,
                         "frequencia": frequencia_fmt,
                         "horario": horario,
-                        "executado_hoje": False if horario_mudou else item.get("executado_hoje", False),
                         "ultimo_dia_executado": "" if horario_mudou else item.get("ultimo_dia_executado", ""),
                     })
 
@@ -1485,7 +1569,7 @@ class AgendadorKumo64x64(tk.Tk):
                     try:
                         msg_log = self.tr(
                             "log_routine_updated",
-                            id=str(self.id_agendamento_em_edicao),
+                            id=str(item["id"]),
                             uuid=str(item["uuid"])[:8],
                             dest_old=ant_dest,
                             src_old=ant_orig,
@@ -1515,7 +1599,6 @@ class AgendadorKumo64x64(tk.Tk):
                     "data_unica": data_unica,
                     "frequencia": frequencia_fmt,
                     "horario": horario,
-                    "executado_hoje": False,
                     "ultimo_dia_executado": "",
                 }
 
@@ -1549,8 +1632,8 @@ class AgendadorKumo64x64(tk.Tk):
         except Exception as e:
             logging.error(f"Erro inesperado ao salvar agendamento: {e}", exc_info=True)
             messagebox.showerror(
-                self.tr("titulo_erro") if hasattr(self, "tr") else "Erro", 
-                f"Falha ao processar agendamento:\n{type(e).__name__}: {e}"
+                self.tr("titulo_erro"),
+                f"{self.tr('msg_schedule_save_error')}\n{type(e).__name__}: {e}"
             )
 
     def remover_agendamento(self, item_ids=None):
@@ -1616,6 +1699,14 @@ class AgendadorKumo64x64(tk.Tk):
             )
             return
 
+        if not messagebox.askyesno(
+            self.tr("msg_confirm_delete_title"),
+            self.tr("msg_confirm_delete_text") if len(selected_items) == 1
+            else self.tr("msg_confirm_delete_many", n=len(selected_items)),
+            icon="warning",
+        ):
+            return
+
         todos_itens = self.tree.get_children()
         ultimo_selecionado = selected_items[-1]
         idx_ultimo = todos_itens.index(ultimo_selecionado)
@@ -1623,18 +1714,9 @@ class AgendadorKumo64x64(tk.Tk):
         uuids_para_remover = set()
 
         for sel in selected_items:
-            item_values = self.tree.item(sel, "values")
-            if not item_values:
-                continue
-        
-            try:
-                item_id_visual = int(item_values[0])
-            except (ValueError, IndexError):
-                continue
-
-            # Localiza o registro correspondente ao ID visual
-            item_removido = next((a for a in self.agendamentos if a.get("id") == item_id_visual), None)
+            item_removido = self._buscar_por_uuid(sel)
             if item_removido:
+                item_id_visual = item_removido["id"]
                 target_uuid = item_removido.get("uuid", "")
                 if target_uuid:
                     uuids_para_remover.add(target_uuid)
@@ -1694,20 +1776,9 @@ class AgendadorKumo64x64(tk.Tk):
         origem_acao_traduzida = self.tr("log_forced_manual")
 
         for sel in itens_selecionados:
-            # 1. Tenta identificar primeiro pelo UUID do iid da Treeview
-            item = next((a for a in self.agendamentos if a.get("uuid") == sel), None)
+            item = self._buscar_por_uuid(sel)
 
-            # 2. Se não encontrar pelo UUID, busca pelo ID visual da 1ª coluna
-            if not item:
-                item_values = self.tree.item(sel, "values")
-                if item_values and len(item_values) > 0:
-                    try:
-                        item_id = int(item_values[0])
-                        item = next((a for a in self.agendamentos if a.get("id") == item_id), None)
-                    except (ValueError, TypeError):
-                        pass
-
-            # 3. Dispara a comutação usando fallbacks localizados
+            # Dispara a comutação usando fallbacks localizados
             if item:
                 nome_dest_default = f"{self.tr('label_destination')} {item['destino_num']:02d}"
                 nome_orig_default = f"{self.tr('label_source')} {item['origem_num']:02d}"
@@ -1806,55 +1877,6 @@ class AgendadorKumo64x64(tk.Tk):
         self.unbind_all("<Button-4>")
         self.unbind_all("<Button-5>")
 
-    def _formatar_frequencia_exibicao(self, freq_str):
-        """Traduz os termos de frequência salvos para o idioma selecionado."""
-        if not freq_str:
-            return ""
-
-        freq_str_clean = str(freq_str).strip()
-
-        # Checagens diretas insensíveis a maiúsculas/minúsculas
-        freq_upper = freq_str_clean.upper()
-        if freq_upper in ("TODOS OS DIAS", "EVERY DAY"):
-            return self.tr("freq_every_day")
-        elif freq_upper in ("APENAS UMA VEZ", "ONCE ONLY", "ONCE"):
-            return self.tr("freq_once")
-
-        # Dicionário mapeando entradas (PT/EN/Siglas) -> Chaves de localização
-        mapa_dias = {
-            "seg": "day_mon_short", "ter": "day_tue_short", "qua": "day_wed_short",
-            "qui": "day_thu_short", "sex": "day_fri_short", "sab": "day_sat_short",
-            "sáb": "day_sat_short", "dom": "day_sun_short",
-            "segunda-feira": "day_mon_short", "terça-feira": "day_tue_short",
-            "quarta-feira": "day_wed_short", "quinta-feira": "day_thu_short",
-            "sexta-feira": "day_fri_short", "sábado": "day_sat_short", "domingo": "day_sun_short",
-            "mon": "day_mon_short", "tue": "day_tue_short", "wed": "day_wed_short",
-            "thu": "day_thu_short", "fri": "day_fri_short", "sat": "day_sat_short", "sun": "day_sun_short"
-        }
-
-        # Caso a frequência seja uma lista de dias separados por vírgula
-        if "," in freq_str_clean:
-            dias = [d.strip().lower() for d in freq_str_clean.split(",")]
-            
-            if len(dias) == 7:
-                return self.tr("freq_every_day")
-
-            dias_traduzidos = []
-            for d in dias:
-                chave_locale = mapa_dias.get(d)
-                if chave_locale:
-                    dias_traduzidos.append(self.tr(chave_locale))
-                else:
-                    dias_traduzidos.append(d.capitalize())
-            return ", ".join(dias_traduzidos)
-
-        # Caso seja um dia único em sigla ou texto
-        chave_unica = mapa_dias.get(freq_str_clean.lower())
-        if chave_unica:
-            return self.tr(chave_unica)
-
-        return freq_str_clean
-
     def atualizar_painel_monitoramento(self):
         try:
             for widget in self.container_cards.winfo_children():
@@ -1862,20 +1884,12 @@ class AgendadorKumo64x64(tk.Tk):
 
             destinos_agendados = {}
             for item in self.agendamentos:
-                d_num = item.get("destino_num", 1)
-                if d_num not in destinos_agendados:
-                    destinos_agendados[d_num] = []
-                destinos_agendados[d_num].append(item)
+                destinos_agendados.setdefault(item.get("destino_num", 1), []).append(item)
 
             if not destinos_agendados:
-                try:
-                    texto_vazio = self.tr("rt_no_schedules_msg")
-                except Exception:
-                    texto_vazio = "Nenhum agendamento cadastrado"
-
                 lbl_vazio = tk.Label(
                     self.container_cards,
-                    text=texto_vazio,
+                    text=self.tr("rt_no_schedules_msg"),
                     font=(tema.FONTE, 13, "italic"),
                     fg=tema.TEXTO_FRACO,
                     bg=tema.FUNDO,
@@ -1892,25 +1906,9 @@ class AgendadorKumo64x64(tk.Tk):
                 largura_canvas = max(self.winfo_screenwidth() - 80, 900)
             largura_texto_card = max(220, largura_canvas // 3 - 70)
 
-            for d_num, agendados in destinos_agendados.items():
-                # Busca segura do nome do destino (funciona para dict ou list)
-                nome_dest = ""
-                if hasattr(self, "destinos_nomes") and self.destinos_nomes:
-                    if isinstance(self.destinos_nomes, dict):
-                        nome_dest = self.destinos_nomes.get(d_num, self.destinos_nomes.get(d_num - 1, ""))
-                    elif isinstance(self.destinos_nomes, (list, tuple)):
-                        idx = d_num - 1 if d_num > 0 else 0
-                        if 0 <= idx < len(self.destinos_nomes):
-                            nome_dest = self.destinos_nomes[idx]
-
-                if not nome_dest:
-                    nome_dest = f"Destino {d_num:02d}"
-
-                # Tradução segura do prefixo
-                try:
-                    prefixo_dest = self.tr("rt_destination_prefix")
-                except Exception:
-                    prefixo_dest = "Destino"
+            prefixo_dest = self.tr("rt_destination_prefix")
+            for d_num, agendados in sorted(destinos_agendados.items()):
+                nome_dest = self.destinos_nomes.get(d_num) or f"{self.tr('label_destination')} {d_num:02d}"
 
                 card = tk.LabelFrame(
                     self.container_cards,
@@ -1937,9 +1935,7 @@ class AgendadorKumo64x64(tk.Tk):
                     freq_exibicao = self.texto_frequencia_item(a)
 
                     orig_num = a.get("origem_num", 1)
-                    orig_nome = (
-                        self.origens_nomes.get(orig_num) if isinstance(self.origens_nomes, dict) else None
-                    ) or a.get("origem_nome") or f"{self.tr('label_source')} {orig_num:02d}"
+                    orig_nome = self.origens_nomes.get(orig_num) or a.get("origem_nome") or f"{self.tr('label_source')} {orig_num:02d}"
                     horario = a.get("horario", "--:--:--")
 
                     txt_evento = f"• [{freq_exibicao}] {horario} -> [{orig_num:02d}] {orig_nome} ({status_txt})"
@@ -1980,8 +1976,12 @@ class AgendadorKumo64x64(tk.Tk):
             font=(tema.FONTE_MONO, 12),
             bd=0,
             highlightthickness=1,
-            highlightbackground=tema.BORDA
+            highlightbackground=tema.BORDA,
+            state="disabled",  # somente leitura (texto continua selecionável)
         )
+        self.txt_logs.tag_configure("WARNING", foreground=tema.ALERTA)
+        self.txt_logs.tag_configure("ERROR", foreground=tema.ERRO)
+        self.txt_logs.tag_configure("CRITICAL", foreground=tema.ERRO)
         scrollbar_log = ttk.Scrollbar(
             frame_logs, orient="vertical", command=self.txt_logs.yview
         )
@@ -1990,14 +1990,43 @@ class AgendadorKumo64x64(tk.Tk):
         self.txt_logs.pack(side="left", expand=True, fill="both")
         scrollbar_log.pack(side="right", fill="y")
 
-        gui_handler = GuiLogHandler(self.txt_logs)
-        gui_formatter = logging.Formatter("[%(asctime)s] [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
-        gui_handler.setFormatter(gui_formatter)
-        logging.getLogger().addHandler(gui_handler)
+        self._gui_log_handler = GuiLogHandler()
+        self._gui_log_handler.setFormatter(
+            logging.Formatter("[%(asctime)s] [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
+        )
+        logging.getLogger().addHandler(self._gui_log_handler)
+
+    def _descarregar_logs_na_tela(self):
+        """Executado na thread da interface: move as mensagens da fila para a aba de Logs."""
+        linhas = []
+        while True:
+            try:
+                linhas.append(self._gui_log_handler.fila.get_nowait())
+            except queue.Empty:
+                break
+        if not linhas:
+            return
+        no_fim = self.txt_logs.yview()[1] >= 0.999
+        self.txt_logs.configure(state="normal")
+        for linha in linhas:
+            nivel = next((n for n in ("CRITICAL", "ERROR", "WARNING") if f"[{n}]" in linha), "")
+            self.txt_logs.insert(tk.END, linha + "\n", nivel)
+        excesso = int(self.txt_logs.index("end-1c").split(".")[0]) - MAX_LINHAS_LOG_TELA
+        if excesso > 0:
+            self.txt_logs.delete("1.0", f"{excesso + 1}.0")
+        self.txt_logs.configure(state="disabled")
+        if no_fim:
+            self.txt_logs.see(tk.END)
+
+    def destroy(self):
+        handler = getattr(self, "_gui_log_handler", None)
+        if handler:
+            logging.getLogger().removeHandler(handler)
+        self.agendador_ativo = False
+        super().destroy()
 
     def _recriar_interface_apos_edicao(self):
         self.salvar_labels()
-        self.atualizar_listas_combobox()
         self.atualizar_tabela_e_agendamentos()
         self.atualizar_painel_monitoramento()
 
@@ -2007,7 +2036,7 @@ class AgendadorKumo64x64(tk.Tk):
         não mostrar "executado" quando a matriz não respondeu.
         chave_falha=None significa sucesso.
         """
-        item = next((a for a in self.agendamentos if a.get("uuid") == item_uuid), None)
+        item = self._buscar_por_uuid(item_uuid)
         if not item:
             return
         antes = (item.get("falha_dia"), item.get("falha_status"))
@@ -2053,40 +2082,27 @@ class AgendadorKumo64x64(tk.Tk):
         return ", ".join(self.tr(chaves[i]).capitalize() for i in indices)
 
     def atualizar_tabela_e_agendamentos(self):
-        if hasattr(self, "tree") and self.tree:
+        if getattr(self, "tree", None):
             self.tree.tag_configure("fonte_tabela", font=(tema.FONTE, 11))
             self.tree.tag_configure("executado", foreground=tema.SUCESSO)
             self.tree.tag_configure("falhou", foreground=tema.ERRO)
 
-        # ✅ Atualização dos nomes de destino e origem nos agendamentos (compatível com Dicionário e Lista)
+        # Nomes atuais das portas (os rótulos podem ter sido editados)
         for item in self.agendamentos:
-            d_num = item["destino_num"]
-            if isinstance(getattr(self, "destinos_nomes", None), dict):
-                item["destino_nome"] = self.destinos_nomes.get(
-                    d_num, f"{self.tr('label_destination')} {d_num:02d}"
-                )
-            else:
-                d_idx = d_num - 1
-                if 0 <= d_idx < len(self.destinos_nomes):
-                    item["destino_nome"] = self.destinos_nomes[d_idx]
-                else:
-                    item["destino_nome"] = f"{self.tr('label_destination')} {d_num:02d}"
+            d_num, o_num = item["destino_num"], item["origem_num"]
+            item["destino_nome"] = self.destinos_nomes.get(
+                d_num, f"{self.tr('label_destination')} {d_num:02d}"
+            )
+            item["origem_nome"] = self.origens_nomes.get(
+                o_num, f"{self.tr('label_source')} {o_num:02d}"
+            )
 
-            o_num = item["origem_num"]
-            if isinstance(getattr(self, "origens_nomes", None), dict):
-                item["origem_nome"] = self.origens_nomes.get(
-                    o_num, f"{self.tr('label_source')} {o_num:02d}"
-                )
-            else:
-                o_idx = o_num - 1
-                if 0 <= o_idx < len(self.origens_nomes):
-                    item["origem_nome"] = self.origens_nomes[o_idx]
-                else:
-                    item["origem_nome"] = f"{self.tr('label_source')} {o_num:02d}"
-
-        # Limpa elementos antigos da Treeview
-        for child in self.tree.get_children():
-            self.tree.delete(child)
+        # A tabela é recriada a cada mudança (ex.: um disparo agendado):
+        # preserva seleção e rolagem para não atrapalhar quem está usando.
+        selecao = self.tree.selection()
+        foco = self.tree.focus()
+        rolagem = self.tree.yview()[0]
+        self.tree.delete(*self.tree.get_children())
 
         # Popula a Treeview com os dados atualizados
         for item in self.agendamentos:
@@ -2121,13 +2137,17 @@ class AgendadorKumo64x64(tk.Tk):
                 tags=("fonte_tabela", tag_status),
             )
 
-        if hasattr(self, "footer_label") and self.footer_label:
-            self.footer_label.config(text=self.tr("footer_engineering_team"))
+        existentes = [i for i in selecao if self.tree.exists(i)]
+        if existentes:
+            self.tree.selection_set(existentes)
+        if foco and self.tree.exists(foco):
+            self.tree.focus(foco)
+        self.tree.yview_moveto(rolagem)
 
     def _criar_lista_gerenciador_64(self, frame_pai, lista_dados, tipo):
         # Localização dinâmica do título da lista
         lbl_tipo = self.tr("label_destination") if tipo.lower().startswith("dest") else self.tr("label_source")
-        txt_titulo = self.tr("lbl_list_64_pattern", tipo=lbl_tipo) if hasattr(self, "tr") else f"Lista de {tipo}s (1 a 64):"
+        txt_titulo = self.tr("lbl_list_64_pattern", tipo=lbl_tipo)
 
         lbl = tk.Label(
             frame_pai,
@@ -2320,47 +2340,42 @@ class AgendadorKumo64x64(tk.Tk):
         listbox.bind("<Return>", lambda e: abrir_janela_edicao())
 
     def salvar_configuracao_ip(self):
-        novo_ip = self.entry_ip.get().strip()
-        # IPv4 com porta opcional (ex.: 127.0.0.1:8080 para o simulador)
-        padrao_ip = r"^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(:\d{1,5})?$"
-
-        if not re.match(padrao_ip, novo_ip):
-            messagebox.showerror(
-                _("msg_invalid_ip_title"),
-                _("msg_invalid_ip_text")
-            )
+        novo_ip = validar_endereco(self.entry_ip.get())
+        if not novo_ip:
+            messagebox.showerror(self.tr("msg_invalid_ip_title"), self.tr("msg_invalid_ip_text"))
             return
 
+        nova_senha = self.entry_senha.get()
+        if not salvar_config(ip_matriz=novo_ip, senha_matriz=segredo.proteger(nova_senha)):
+            messagebox.showerror(self.tr("error"), self.tr("msg_ip_save_failed"))
+            return
+
+        if nova_senha != self.senha_matriz:
+            logging.info(self.tr("log_password_changed" if nova_senha else "log_password_removed"))
+        self.senha_matriz = nova_senha
         ip_anterior = self.ip_matriz
         self.ip_matriz = novo_ip
+        self.entry_ip.delete(0, tk.END)
+        self.entry_ip.insert(0, novo_ip)
+        self.lbl_status_ip.config(text=f"{self.tr('settings_ip_in_use')} {self.ip_matriz}")
 
-        self.lbl_status_ip.config(text=f"{_('lbl_current_ip')} {self.ip_matriz}")
-
-        # Persiste no config.json preservando as demais chaves (ex.: idioma)
-        config_data = {}
-        if os.path.exists(self.arquivo_config):
-            try:
-                with open(self.arquivo_config, "r", encoding="utf-8") as f:
-                    config_data = json.load(f)
-            except Exception:
-                config_data = {}
-        config_data["ip_matriz"] = self.ip_matriz
-        try:
-            with open(self.arquivo_config, "w", encoding="utf-8") as f:
-                json.dump(config_data, f, indent=4)
-        except Exception as e:
-            logging.error(self.tr("log_ip_save_error", err=e))
-            messagebox.showerror(self.tr("error"), f"{self.tr('msg_ip_save_failed')}: {e}")
-            return
-
-        log_msg = _("log_ip_changed", old=ip_anterior, new=self.ip_matriz)
-        logging.info(log_msg)
-
-        msg_sucesso = f"{_('msg_ip_updated_success')}\n{_('lbl_current_ip')} {self.ip_matriz}"
+        if ip_anterior != self.ip_matriz:
+            logging.info(self.tr("log_ip_changed", old=ip_anterior, new=self.ip_matriz))
         messagebox.showinfo(
-            _("msg_success_title"), 
-            msg_sucesso
+            self.tr("msg_success_title"),
+            f"{self.tr('msg_ip_updated_success')}\n{self.tr('lbl_current_ip')} {self.ip_matriz}",
         )
+        self.testar_conexao_inicial()
+
+    def alterar_idioma(self, codigo):
+        if codigo == self.idioma_atual:
+            return
+        if not salvar_config(idioma=codigo):
+            messagebox.showerror(self.tr("error"), self.tr("msg_language_save_failed"))
+            return
+        # Mensagem no idioma escolhido: é ele que a pessoa vai ler
+        textos = LOCALES.get(codigo, LOCALES["en_US"])
+        messagebox.showinfo(textos["msg_success_title"], textos["msg_language_restart"])
 
     def verificar_agendamentos(self, agora=None):
         """
@@ -2396,6 +2411,10 @@ class AgendadorKumo64x64(tk.Tk):
         return disparados
 
     def _processar_fila_ui(self):
+        try:
+            self._descarregar_logs_na_tela()
+        except Exception:
+            pass
         while True:
             try:
                 func = self._fila_ui.get_nowait()
@@ -2411,27 +2430,29 @@ class AgendadorKumo64x64(tk.Tk):
         if not self.agendador_ativo:
             return
         try:
+            self._virada_do_dia()
             self.verificar_agendamentos()
         except Exception as e:
             logging.error(f"Erro no loop do agendador: {e}", exc_info=True)
         self.after(500, self.loop_agendador)
 
-    def atualizar_status_tree(self, item_id, novo_status):
+    def _virada_do_dia(self, agora=None):
+        """Após a meia-noite, "Executado hoje"/erros de ontem voltam a "Aguardando"."""
+        hoje = (agora or datetime.now()).strftime("%Y-%m-%d")
+        if hoje != self._dia_exibido:
+            self._dia_exibido = hoje
+            self.atualizar_tabela_e_agendamentos()
+            self.atualizar_painel_monitoramento()
+
+    def atualizar_status_tree(self, item_uuid, novo_status, tag=None):
         try:
-            for child in self.tree.get_children():
-                values = self.tree.item(child, "values")
-                if int(values[0]) == item_id:
-                    self.tree.item(
-                        child,
-                        values=(
-                            values[0],
-                            values[1],
-                            values[2],
-                            values[3],
-                            values[4],
-                            novo_status,
-                        ),
-                    )
+            if not item_uuid or not self.tree.exists(item_uuid):
+                return
+            values = list(self.tree.item(item_uuid, "values"))
+            values[5] = novo_status
+            self.tree.item(item_uuid, values=values)
+            if tag:
+                self.tree.item(item_uuid, tags=("fonte_tabela", tag))
         except Exception as e:
             logging.error(f"Erro ao atualizar status na Treeview: {e}")
 
@@ -2448,7 +2469,7 @@ class AgendadorKumo64x64(tk.Tk):
         manual=False,
     ):
         """Envia a comutação para a KUMO em uma thread e atualiza a UI com o resultado."""
-        cliente = KumoClient(self.ip_matriz)
+        cliente = KumoClient(self.ip_matriz, senha=self.senha_matriz)
         posicao_destino = int(posicao_destino)
         entrada_origem = int(entrada_origem)
 
@@ -2458,15 +2479,15 @@ class AgendadorKumo64x64(tk.Tk):
         def descrever_origem(num):
             if num is None:
                 return self.tr("status_unknown")
-            nome = (
-                self.origens_nomes.get(num) if isinstance(self.origens_nomes, dict) else None
-            ) or f"{self.tr('label_source')} {num:02d}"
+            nome = self.origens_nomes.get(num) or f"{self.tr('label_source')} {num:02d}"
             return f"[{num:02d}] {nome}"
 
         def worker():
             resultado = cliente.comutar(posicao_destino, entrada_origem)
             if resultado.sucesso:
                 chave_falha = None
+            elif resultado.falha_autenticacao:
+                chave_falha = "status_auth_error"
             elif resultado.falha_conexao:
                 chave_falha = "status_connection_error"
             else:
@@ -2475,7 +2496,7 @@ class AgendadorKumo64x64(tk.Tk):
 
             if resultado.sucesso:
                 st_txt = self.tr("status_done_manual") if manual else self.tr("status_done_today")
-                safe_after(0, lambda: self.atualizar_status_tree(item_id, st_txt))
+                safe_after(0, lambda: self.atualizar_status_tree(item_uuid, st_txt, "executado"))
                 safe_after(0, self.atualizar_painel_monitoramento)
 
                 logging.info(
@@ -2486,12 +2507,23 @@ class AgendadorKumo64x64(tk.Tk):
                 if resultado.tentativas > 1:
                     logging.warning(self.tr("log_switch_retried", n=resultado.tentativas))
 
-                if tipo_agendamento in ("unico", "unica") and not manual:
-                    alvo = item_uuid or item_id
-                    safe_after(0, lambda: self.remover_agendamento(alvo))
+                if tipo_agendamento in ("unico", "unica") and not manual and item_uuid:
+                    safe_after(0, lambda: self.remover_agendamento(item_uuid))
                 return
 
-            if resultado.falha_conexao:
+            if resultado.falha_autenticacao:
+                exige = resultado.motivo_autenticacao == ErroAutenticacao.SENHA_NECESSARIA
+                err_msg = self.tr(
+                    "err_auth_switch_required" if exige else "err_auth_switch_rejected",
+                    ip=self.ip_matriz, dest=posicao_destino,
+                )
+                logging.error(f"[{origem_acao}] {err_msg}")
+                texto_alerta = self.tr(
+                    "msg_auth_required_text" if exige else "msg_auth_rejected_text", ip=self.ip_matriz
+                )
+                safe_after(0, lambda: messagebox.showerror(self.tr("msg_auth_alert_title"), texto_alerta))
+                safe_after(0, lambda: self._mostrar_status_conexao(resultado.motivo_autenticacao))
+            elif resultado.falha_conexao:
                 err_msg = self.tr("err_connection_switch", ip=self.ip_matriz)
                 logging.error(f"{err_msg} ({resultado.erro})")
                 safe_after(0, lambda: messagebox.showerror(
@@ -2513,29 +2545,30 @@ class AgendadorKumo64x64(tk.Tk):
 
         threading.Thread(target=worker, daemon=True).start()
         
-if __name__ == "__main__":
-    # 0. Define o ícone global para TODAS as janelas (Popups e Principal)
-    definir_icone_padrao_global("logo.ico")  # Ajuste o nome do arquivo se necessário
+def main():
+    configurar_logging()
 
-    # 1. Obtém o idioma selecionado
+    # 1. Idioma (perguntado só na primeira execução)
     idioma_definido = obter_ou_perguntar_idioma()
-
-    # 2. Configura a instância estática de tradução PRIMEIRO
     I18n.set_language(idioma_definido)
 
-    # 3. Obtém ou pergunta o IP da Matriz (já traduzido para o idioma escolhido)
-    ip_matriz_definido = obter_ou_perguntar_ip_matriz()
+    # 2. Uma única instância por pasta de dados
+    if not garantir_instancia_unica():
+        logging.warning("Outra instância do AjaSchedule já está aberta; encerrando.")
+        aviso = tk.Tk()
+        aviso.withdraw()
+        messagebox.showwarning(I18n.t("app_title"), I18n.t("msg_already_running"), parent=aviso)
+        aviso.destroy()
+        return
 
-    # 4. Inicializa a aplicação principal com o IP definido (ou o default caso tenha fechado a popup)
-    app = AgendadorKumo64x64(idioma_atual=idioma_definido, ip_matriz=ip_matriz_definido)
+    # 3. IP da matriz (perguntado só na primeira execução, já no idioma escolhido)
+    ip_matriz_definido, senha_matriz = obter_ou_perguntar_ip_matriz()
 
-    app.footer_label = tk.Label(
-        app,
-        text=app.tr("footer_engineering_team"),
-        font=(tema.FONTE, 10),
-        bg=tema.FUNDO,
-        fg=tema.TEXTO_FRACO,
+    app = AgendadorKumo64x64(
+        idioma_atual=idioma_definido, ip_matriz=ip_matriz_definido, senha_matriz=senha_matriz
     )
-    app.footer_label.pack(side="bottom", fill="x", pady=(0, 5))
-
     app.mainloop()
+
+
+if __name__ == "__main__":
+    main()

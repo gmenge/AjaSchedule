@@ -21,6 +21,5 @@ venv/
 # Editores e sistema
 .vscode/
 .idea/
-.claude/
 Thumbs.db
 desktop.ini

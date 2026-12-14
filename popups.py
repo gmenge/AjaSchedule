@@ -1,12 +1,23 @@
 # ==============================================================================
 # Autor: Gabriel Menge
-# Aplicação: Popups para AjaSchedule - Versão 1.04 
+# Aplicação: Popups para AjaSchedule
 # ==============================================================================
 
 import tkinter as tk
 from tkinter import ttk
 from datetime import datetime
+
 import tema
+from kumo import CODIGOS_DIAS, normalizar_data, normalizar_dias
+
+
+def _data_para_exibicao(valor):
+    """'AAAA-MM-DD' (como é salvo) -> 'DD/MM/AAAA' (como é exibido na tabela)."""
+    data = normalizar_data(valor)
+    if not data:
+        return str(valor or "")
+    a, m, d = data.split("-")
+    return f"{d}/{m}/{a}"
 
 class BasePopup(tk.Toplevel):
     def __init__(self, parent, titulo, largura=400, altura=500, callback_cancelar=None):
@@ -275,7 +286,7 @@ class SeletorDiasPopup(BasePopup):
         if isinstance(config_frequencia_atual, dict):
             self.tipo_frequencia = config_frequencia_atual.get("tipo", "recorrente")
             self.dias_selecionados = list(config_frequencia_atual.get("dias", []))
-            self.data_unica = config_frequencia_atual.get("data", datetime.now().strftime("%Y-%m-%d"))
+            self.data_unica = config_frequencia_atual.get("data") or datetime.now().strftime("%Y-%m-%d")
         else:
             self.tipo_frequencia = "recorrente"
             self.dias_selecionados = list(config_frequencia_atual) if isinstance(config_frequencia_atual, list) else []
@@ -317,27 +328,12 @@ class SeletorDiasPopup(BasePopup):
         self.frame_dias = tk.Frame(self.frame_conteudo, bg=tema.CAMPO)
         self.vars_dias = {}
 
-        mapeamento_alias = {
-            "seg": ["seg", "mon", "monday", "segunda"],
-            "ter": ["ter", "tue", "tuesday", "terça", "terca"],
-            "qua": ["qua", "wed", "wednesday", "quarta"],
-            "qui": ["qui", "thu", "thursday", "quinta"],
-            "sex": ["sex", "fri", "friday", "sexta"],
-            "sab": ["sab", "sat", "saturday", "sábado", "sabado"],
-            "dom": ["dom", "sun", "sunday", "domingo"]
-        }
-
-        dias_sel_lower = [str(d).lower() for d in self.dias_selecionados]
+        # Aceita dias salvos em qualquer formato/idioma ('seg', 'Monday', 'Martes'...)
+        indices_marcados = normalizar_dias(self.dias_selecionados)
 
         for cod_dia, key_locale in self.dias_mapeamento:
             nome_traduzido = parent.tr(key_locale)
-            aliases = mapeamento_alias.get(cod_dia, [cod_dia])
-            
-            # Se a lista enviada for vazia [], marcado será False para todos os dias
-            marcado = any(
-                any(alias in dia_salvo for alias in aliases)
-                for dia_salvo in dias_sel_lower
-            )
+            marcado = CODIGOS_DIAS.index(cod_dia) in indices_marcados
 
             var = tk.BooleanVar(value=marcado)
             self.vars_dias[cod_dia] = var
@@ -363,7 +359,7 @@ class SeletorDiasPopup(BasePopup):
             justify="center"
         )
         self.entry_data.pack(pady=5)
-        self.entry_data.insert(0, self.data_unica)
+        self.entry_data.insert(0, _data_para_exibicao(self.data_unica))
         self.entry_data.bind("<Return>", lambda e: self.confirmar())
 
         # Frame Inferior do Botão

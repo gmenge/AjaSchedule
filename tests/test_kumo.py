@@ -199,3 +199,150 @@ def test_matriz_offline():
     assert not r.sucesso
     assert r.falha_conexao
     assert r.tentativas == 2
+
+
+# ---------------------------------------------------------------- endereço da matriz
+
+@pytest.mark.parametrize("valor,esperado", [
+    ("192.168.0.2", "192.168.0.2"),
+    (" 10.0.0.5 ", "10.0.0.5"),
+    ("127.0.0.1:8080", "127.0.0.1:8080"),
+    ("http://192.168.0.2/", "192.168.0.2"),
+    ("kumo-estudio.local", "kumo-estudio.local"),
+    ("kumo:81", "kumo:81"),
+])
+def test_endereco_valido(valor, esperado):
+    assert kumo.validar_endereco(valor) == esperado
+
+
+@pytest.mark.parametrize("valor", [
+    "", "256.1.1.1", "192.168.0", "192.168.0.2:0", "192.168.0.2:70000",
+    "192.168.0.2:abc", "host com espaco", "-kumo", "192.168.0.2/config", ":8080",
+])
+def test_endereco_invalido(valor):
+    assert kumo.validar_endereco(valor) is None
+
+
+# ---------------------------------------------------------------- evento único expirado
+
+def test_evento_unico_expirado():
+    assert kumo.evento_unico_expirado("2026-11-22", "23:59:00", SEGUNDA_10H)
+    assert kumo.evento_unico_expirado("2026-11-23", "09:00:00", SEGUNDA_10H)
+    assert not kumo.evento_unico_expirado("2026-11-23", "10:00:00", SEGUNDA_10H)  # dentro da tolerância
+    assert not kumo.evento_unico_expirado("2026-11-23", "11:00:00", SEGUNDA_10H)
+    assert not kumo.evento_unico_expirado("24/11/2026", "00:00:00", SEGUNDA_10H)
+    assert kumo.evento_unico_expirado("data ruim", "10:00:00", SEGUNDA_10H)
+
+
+# ---------------------------------------------------------------- conflitos
+
+def _ag(uuid, destino, horario, dias=None, data=None):
+    if data:
+        return {"uuid": uuid, "destino_num": destino, "horario": horario, "tipo": "unico", "data_unica": data}
+    return {"uuid": uuid, "destino_num": destino, "horario": horario, "tipo": "recorrente", "dias_lista": dias}
+
+
+def test_conflito_mesmo_destino_horario_e_dia():
+    existentes = [_ag("a", 1, "10:00:00", ["seg", "ter"])]
+    assert kumo.agendamentos_conflitantes(_ag(None, 1, "10:00", ["ter"]), existentes) == existentes
+
+
+def test_sem_conflito_em_dias_horarios_ou_destinos_diferentes():
+    existentes = [_ag("a", 1, "10:00:00", ["seg"])]
+    assert kumo.agendamentos_conflitantes(_ag(None, 1, "10:00:00", ["ter"]), existentes) == []
+    assert kumo.agendamentos_conflitantes(_ag(None, 1, "10:01:00", ["seg"]), existentes) == []
+    assert kumo.agendamentos_conflitantes(_ag(None, 2, "10:00:00", ["seg"]), existentes) == []
+
+
+def test_conflito_entre_evento_unico_e_recorrente():
+    existentes = [_ag("a", 1, "10:00:00", ["seg"])]
+    # 2026-11-23 é segunda
+    assert kumo.agendamentos_conflitantes(_ag(None, 1, "10:00:00", data="23/11/2026"), existentes)
+    assert not kumo.agendamentos_conflitantes(_ag(None, 1, "10:00:00", data="24/11/2026"), existentes)
+
+
+def test_conflito_ignora_o_proprio_item_em_edicao():
+    existentes = [_ag("a", 1, "10:00:00", ["seg"])]
+    assert kumo.agendamentos_conflitantes(_ag("a", 1, "10:00:00", ["seg"]), existentes, ignorar_uuid="a") == []
+
+
+# ---------------------------------------------------------------- autenticação
+
+@pytest.mark.parametrize("sem_login", ["401", "redirect", "html"])
+def test_comuta_com_senha_correta(sem_login):
+    with SimuladorKumo(senha="segredo", sem_login=sem_login) as sim:
+        r = KumoClient(sim.endereco, senha="segredo", espera_entre_tentativas=0).comutar(7, 21)
+        assert r.sucesso, r.erro
+        assert sim.estado.roteamento[7] == 21
+        assert sim.estado.logins == [("segredo", True)]  # um login, reaproveitado
+
+
+@pytest.mark.parametrize("sem_login", ["401", "redirect", "html"])
+def test_senha_errada_e_falha_de_autenticacao(sem_login):
+    """No modo 'html' a página de login vem com HTTP 200: não pode virar sucesso."""
+    with SimuladorKumo(senha="segredo", sem_login=sem_login) as sim:
+        r = KumoClient(sim.endereco, senha="errada", espera_entre_tentativas=0).comutar(7, 21)
+        assert not r.sucesso
+        assert r.falha_autenticacao and not r.falha_conexao
+        assert r.motivo_autenticacao == kumo.ErroAutenticacao.SENHA_RECUSADA
+        assert sim.estado.roteamento[7] == 7
+        assert sim.estado.comandos == []
+
+
+@pytest.mark.parametrize("sem_login", ["401", "redirect", "html"])
+def test_matriz_exige_senha_e_nenhuma_configurada(sem_login):
+    with SimuladorKumo(senha="segredo", sem_login=sem_login) as sim:
+        r = KumoClient(sim.endereco, espera_entre_tentativas=0).comutar(7, 21)
+        assert r.falha_autenticacao
+        assert r.motivo_autenticacao == kumo.ErroAutenticacao.SENHA_NECESSARIA
+        assert sim.estado.logins == []
+
+
+def test_senha_configurada_em_matriz_sem_autenticacao_nao_atrapalha(simulador):
+    r = KumoClient(simulador.endereco, senha="qualquer", espera_entre_tentativas=0).comutar(3, 9)
+    assert r.sucesso
+    assert simulador.estado.logins == []  # só faz login se a matriz pedir
+
+
+def test_sessao_expirada_faz_login_de_novo():
+    with SimuladorKumo(senha="segredo") as sim:
+        cliente = KumoClient(sim.endereco, senha="segredo", espera_entre_tentativas=0)
+        assert cliente.comutar(1, 5).sucesso
+        sim.estado.encerrar_sessoes()
+        assert cliente.comutar(1, 6).sucesso
+        assert len(sim.estado.logins) == 2
+
+
+def test_destino_bloqueado_403_nao_e_confundido_com_senha():
+    with SimuladorKumo(senha="segredo") as sim:
+        sim.estado.bloqueados.add(4)
+        r = KumoClient(sim.endereco, senha="segredo", espera_entre_tentativas=0).comutar(4, 9, tentativas=2)
+        assert not r.sucesso
+        assert not r.falha_autenticacao and not r.falha_conexao
+        assert r.status_http == 403
+
+
+def test_destino_bloqueado_sem_autenticacao_na_matriz(simulador):
+    simulador.estado.bloqueados.add(4)
+    r = KumoClient(simulador.endereco, espera_entre_tentativas=0).comutar(4, 9, tentativas=1)
+    assert r.status_http == 403 and not r.falha_autenticacao
+
+
+@pytest.mark.parametrize("senha,esperado", [
+    ("segredo", "ok"), ("errada", "senha_recusada"), ("", "senha_necessaria"),
+])
+def test_diagnostico_de_conexao(senha, esperado):
+    with SimuladorKumo(senha="segredo") as sim:
+        assert kumo.diagnosticar_conexao(sim.endereco, senha)[0] == esperado
+
+
+def test_diagnostico_matriz_offline():
+    with SimuladorKumo() as sim:
+        endereco = sim.endereco
+    assert kumo.diagnosticar_conexao(endereco, "x", timeout=0.5)[0] in ("sem_conexao", "timeout")
+
+
+def test_senha_nao_aparece_no_erro():
+    with SimuladorKumo(senha="segredo") as sim:
+        r = KumoClient(sim.endereco, senha="minha-senha-secreta", espera_entre_tentativas=0).comutar(1, 2)
+        assert "minha-senha-secreta" not in r.erro

@@ -1,5 +1,8 @@
 import os
 
+# Versão exibida no título da janela e usada no instalador (instalador/AjaSchedule.iss)
+VERSAO = "1.06"
+
 # Configurações de Conexão com o Matrix Switcher
 MATRIX_IP = os.getenv("MATRIX_IP", "192.168.0.2")
 MATRIX_PORT = int(os.getenv("MATRIX_PORT", 80))
